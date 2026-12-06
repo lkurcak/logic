@@ -19,7 +19,7 @@ pub fn export() -> String {
         let mut fewest = reuse.describe(component, &baseline);
         for point in points {
             let display = reuse.describe(component, &point);
-            if display.calls.len() < fewest.calls.len() {
+            if display.rank() < fewest.rank() {
                 fewest = display.clone();
             }
             options.push(variant(&reuse, component.inputs.len(), &point, &display));

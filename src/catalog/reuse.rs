@@ -32,17 +32,29 @@ impl<'a> ReuseCatalog<'a> {
         Self { blocks }
     }
 
+    fn building_blocks(&self, target: &Component) -> impl Iterator<Item = &Block<'_>> {
+        let target_arity = target.inputs.len();
+        let target_cost = self
+            .blocks
+            .iter()
+            .find(|block| block.component.name == target.name)
+            .map_or(0, |block| block.circuit.gates.len());
+        self.blocks.iter().filter(move |block| {
+            let cost = block.circuit.gates.len();
+            block.component.name != target.name
+                && (cost == 1
+                    || (cost < target_cost && block.component.inputs.len() <= target_arity))
+        })
+    }
+
     fn replacements(&self, target: &Component, circuit: &Netlist) -> Vec<Replacement<'_>> {
         let input_count = target.inputs.len();
         let mut costs = vec![0; circuit.gates.len() + 1];
         let mut choices: Vec<_> = (0..circuit.gates.len()).map(|_| None).collect();
         for start in (0..circuit.gates.len()).rev() {
             costs[start] = 1 + costs[start + 1];
-            for block in &self.blocks {
-                if block.component.name == target.name
-                    || block.circuit.gates.len() < 2
-                    || block.circuit.outputs.len() != 1
-                {
+            for block in self.building_blocks(target) {
+                if block.circuit.gates.len() < 2 || block.circuit.outputs.len() != 1 {
                     continue;
                 }
                 if let Some(replacement) = match_window(block, circuit, input_count, start) {
@@ -163,9 +175,30 @@ mod tests {
         let catalog = ReuseCatalog::new(&components);
         let target = components.iter().find(|entry| entry.name == "OR2").unwrap();
         let original = target.build();
+        let allowed: Vec<_> = catalog
+            .building_blocks(target)
+            .map(|block| block.component.name.as_str())
+            .collect();
+        assert_eq!(allowed, ["NOT", "NAND2", "NOR2"]);
         let fewest = catalog.fewest_calls(target, &original, catalog.describe(target, &original));
         assert!(fewest.minimum_calls);
         assert_eq!((fewest.calls.len(), fewest.gates, fewest.depth), (2, 2, 2));
+    }
+
+    #[test]
+    fn equal_call_counts_prefer_fewer_primitive_gates() {
+        let components = components();
+        let catalog = ReuseCatalog::new(&components);
+        let target = components
+            .iter()
+            .find(|entry| entry.name == "DEMUX2")
+            .unwrap();
+        let original = target.build();
+        let fallback = catalog.describe(target, &original);
+        assert_eq!(fallback.rank(), (3, 4, 2));
+        let fewest = catalog.fewest_calls(target, &original, fallback);
+        assert!(fewest.minimum_calls);
+        assert_eq!(fewest.rank(), (3, 3, 3));
     }
 
     #[test]
@@ -248,6 +281,12 @@ pub struct Description<'a> {
     pub gates: usize,
     pub depth: usize,
     pub minimum_calls: bool,
+}
+
+impl Description<'_> {
+    pub fn rank(&self) -> (usize, usize, usize) {
+        (self.calls.len(), self.gates, self.depth)
+    }
 }
 
 #[derive(Clone)]
@@ -353,13 +392,10 @@ impl ReuseCatalog<'_> {
             .map(|&(name, wire)| (name, flat_signals[wire].truth))
             .collect();
         let mut blocks: Vec<_> = self
-            .blocks
-            .iter()
-            .filter(|block| {
-                block.component.name != target.name && block.circuit.gates.len() <= gate_limit
-            })
+            .building_blocks(target)
+            .filter(|block| block.circuit.gates.len() <= gate_limit)
             .collect();
-        blocks.sort_by_key(|block| block.component.call_name() != target.call_name());
+        blocks.sort_by_key(|block| block.circuit.gates.len());
         let mut search = Search {
             blocks,
             signals: inputs,
@@ -375,13 +411,16 @@ impl ReuseCatalog<'_> {
         // wiring supplies a valid upper bound, including if the budget runs out.
         for limit in 0..description.calls.len() {
             match search.visit(limit, gate_limit, 0) {
-                SearchResult::Found(solution) => return solution,
+                SearchResult::Found(solution) => {
+                    description = solution;
+                    break;
+                }
                 SearchResult::Exhausted => return description,
                 SearchResult::NoMatch => {}
             }
         }
         description.minimum_calls = true;
-        description
+        search.prefer_simpler(description)
     }
 
     pub fn expand(&self, input_count: usize, description: &Description<'_>) -> Netlist {
@@ -467,6 +506,26 @@ struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
+    fn prefer_simpler(&mut self, mut best: Description<'a>) -> Description<'a> {
+        let calls = best.calls.len();
+        while let Some(bound) = best.gates.checked_sub(1) {
+            match self.visit(calls, bound, 0) {
+                SearchResult::Found(candidate) => best = candidate,
+                SearchResult::NoMatch => break,
+                SearchResult::Exhausted => return best,
+            }
+        }
+        while let Some(bound) = best.depth.checked_sub(1) {
+            self.depth_limit = bound;
+            self.failed.clear();
+            match self.visit(calls, best.gates, 0) {
+                SearchResult::Found(candidate) => best = candidate,
+                SearchResult::NoMatch | SearchResult::Exhausted => break,
+            }
+        }
+        best
+    }
+
     fn visit(&mut self, remaining: usize, gate_budget: usize, gates: usize) -> SearchResult<'a> {
         let mut outputs = Vec::new();
         let mut depth = 0;
