@@ -1,0 +1,35 @@
+# Logic circuit catalog
+
+Look up combinational circuits built from two-input NAND and NOR gates and one-input NOT gates.
+
+```sh
+cargo run --release -- list
+cargo run --release -- OR5 MUX2 FULL-ADDER
+cargo run --release -- --reuse OR5 NAND5
+cargo run --release -- all
+```
+
+Lookups are case-insensitive. Binary gates also accept unnumbered names, such as `XOR` for `XOR2`. Running without arguments prints OR3, OR4, and OR5.
+
+Each entry shows the input pins, gate connections, output pins, gate count, and maximum input-to-output depth. An **optimal** entry minimizes gate count first, then depth, as established by exhaustive search. A **construction** entry provides working wiring with unverified optimality. Multi-output entries report the total gate count across all outputs, counting shared gates once.
+
+With `--reuse`, the catalog minimizes the number of component calls, counting primitive gates as calls too. It tries equivalent wirings in increasing call count, reusing signals across calls where helpful. The expanded circuit must match all outputs and stay within the catalog entry's primitive gate count and depth. The entry under lookup is excluded from reuse to avoid a call to itself.
+
+**Minimum** means every smaller call count was ruled out using the catalog's fixed block implementations. **Best found** means the search reached its limit of 500,000 pin assignments before proving a minimum. This search treats each call as one instance of its catalog implementation, with sharing through the pins. Gate-family calls infer arity from the argument count, so `OR(A, B, C, D)` refers to `OR4`. Look up a block without `--reuse` to see its primitive implementation.
+
+Run `cargo test` to simulate every catalog entry over all input assignments.
+
+## Website
+
+[Logic Atlas](https://lkurcak.github.io/logic/) plots the known primitive gate-count/depth frontier. Select a point to inspect its circuit, switch between component calls and primitive gates, or toggle the inputs to simulate it. The diamond marks the fewest-calls result from a separate search without a gate or depth cap.
+
+Complete frontier labels indicate that every shallower depth was resolved. The exporter searches at most eight primitive gates and 15 million candidate gates per depth for smaller-depth points. Entries supplied as constructions have partial coverage. The fewest-calls search reports whether it proved its result with the catalog's fixed blocks, within its 500,000-assignment work limit.
+
+Regenerate the static catalog and preview it locally.
+
+```sh
+cargo run --release -- export > docs/catalog.json
+python3 -m http.server 8000 --directory docs
+```
+
+GitHub Pages serves `main` from `/docs`.

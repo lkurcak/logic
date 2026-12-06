@@ -1,0 +1,263 @@
+use std::fmt;
+
+#[derive(Clone, Copy)]
+pub struct TruthTable {
+    input_count: usize,
+    bits: u64,
+    mask: u64,
+}
+
+impl TruthTable {
+    /// Each row is an assignment, with input A in its lowest bit.
+    pub fn from_fn(input_count: usize, f: impl Fn(usize) -> bool) -> Self {
+        assert!((1..=6).contains(&input_count));
+        let rows = 1 << input_count;
+        let mut bits = 0;
+        for row in 0..rows {
+            bits |= u64::from(f(row)) << row;
+        }
+        Self {
+            input_count,
+            bits,
+            mask: u64::MAX >> (64 - rows),
+        }
+    }
+
+    fn input_tables(self) -> Vec<Self> {
+        (0..self.input_count)
+            .map(|wire| Self::from_fn(self.input_count, |row| row & (1 << wire) != 0))
+            .collect()
+    }
+
+    fn required_inputs(self) -> u64 {
+        let mut required = 0;
+        for wire in 0..self.input_count {
+            let bit = 1 << wire;
+            for row in 0..(1 << self.input_count) {
+                if row & bit == 0 && ((self.bits >> row) ^ (self.bits >> (row | bit))) & 1 != 0 {
+                    required |= 1 << wire;
+                    break;
+                }
+            }
+        }
+        required
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Not,
+    Nand,
+    Nor,
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Not => "NOT",
+            Self::Nand => "NAND",
+            Self::Nor => "NOR",
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Gate {
+    pub kind: Kind,
+    pub left: usize,
+    pub right: Option<usize>,
+}
+
+pub struct Circuit {
+    pub gates: Vec<Gate>,
+    pub output: usize,
+    pub depth: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Signal {
+    bits: u64,
+    depth: usize,
+}
+
+struct Search {
+    target: TruthTable,
+    signals: Vec<Signal>,
+    gates: Vec<Gate>,
+    best: Option<Circuit>,
+    depth_floor: usize,
+    max_depth: usize,
+    budget: usize,
+}
+
+/// Find a minimum-gate circuit, breaking ties by minimum depth.
+/// Inputs and gate outputs can be reused freely. No constants are supplied.
+pub fn find_optimal(target: TruthTable, gate_limit: usize) -> Option<Circuit> {
+    find_bounded(target, gate_limit, usize::MAX, usize::MAX).0
+}
+
+/// Return a circuit and whether the search finished within its work budget.
+pub fn find_bounded(
+    target: TruthTable,
+    gate_limit: usize,
+    max_depth: usize,
+    budget: usize,
+) -> (Option<Circuit>, bool) {
+    assert!(gate_limit <= u64::BITS as usize - target.input_count);
+    let inputs = target.input_tables();
+    if let Some(output) = inputs.iter().position(|input| input.bits == target.bits) {
+        return (
+            Some(Circuit {
+                gates: Vec::new(),
+                output,
+                depth: 0,
+            }),
+            true,
+        );
+    }
+
+    let required = target.required_inputs();
+    let mut search = Search {
+        target,
+        signals: inputs
+            .iter()
+            .map(|input| Signal {
+                bits: input.bits,
+                depth: 0,
+            })
+            .collect(),
+        gates: Vec::new(),
+        best: None,
+        depth_floor: required.count_ones().max(1).next_power_of_two().ilog2() as usize,
+        max_depth,
+        budget,
+    };
+    let depth_gate_limit = 1usize
+        .checked_shl(max_depth.min(usize::BITS as usize) as u32)
+        .map_or(usize::MAX, |nodes| nodes - 1);
+    if max_depth < search.depth_floor {
+        return (None, true);
+    }
+    for size in 1..=gate_limit.min(depth_gate_limit) {
+        search.visit(size, required);
+        if search.best.is_some() || search.budget == 0 {
+            return (search.best, search.budget != 0);
+        }
+    }
+    (None, true)
+}
+
+impl Search {
+    // Every required input and every constructed gate must have a path to the
+    // output. The pending mask tracks the ones no gate has used yet.
+    fn visit(&mut self, remaining: usize, pending: u64) -> bool {
+        if pending.count_ones() as usize > remaining + 1 {
+            return false;
+        }
+
+        for left in 0..self.signals.len() {
+            let left_signal = self.signals[left];
+            let after_left = pending & !(1 << left);
+            if self.try_gate(
+                remaining,
+                after_left,
+                Kind::Not,
+                left,
+                None,
+                Signal {
+                    bits: !left_signal.bits & self.target.mask,
+                    depth: left_signal.depth + 1,
+                },
+            ) {
+                return true;
+            }
+
+            // NAND and NOR commute. With both operands equal they reduce to NOT.
+            for right in left + 1..self.signals.len() {
+                let after_right = after_left & !(1 << right);
+                let right_signal = self.signals[right];
+                let depth = left_signal.depth.max(right_signal.depth) + 1;
+                for (kind, bits) in [
+                    (Kind::Nand, !(left_signal.bits & right_signal.bits)),
+                    (Kind::Nor, !(left_signal.bits | right_signal.bits)),
+                ] {
+                    if self.try_gate(
+                        remaining,
+                        after_right,
+                        kind,
+                        left,
+                        Some(right),
+                        Signal {
+                            bits: bits & self.target.mask,
+                            depth,
+                        },
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn try_gate(
+        &mut self,
+        remaining: usize,
+        pending: u64,
+        kind: Kind,
+        left: usize,
+        right: Option<usize>,
+        signal: Signal,
+    ) -> bool {
+        if self.budget == 0 {
+            return true;
+        }
+        self.budget -= 1;
+        if signal.depth > self.max_depth
+            || (remaining > 1 && signal.depth == self.max_depth)
+            || self
+                .best
+                .as_ref()
+                .is_some_and(|best| signal.depth >= best.depth)
+        {
+            return false;
+        }
+
+        let gate = Gate { kind, left, right };
+        let output = self.signals.len();
+        if remaining == 1 {
+            if pending == 0 && signal.bits == self.target.bits {
+                let mut gates = self.gates.clone();
+                gates.push(gate);
+                self.best = Some(Circuit {
+                    gates,
+                    output,
+                    depth: signal.depth,
+                });
+                return signal.depth == self.depth_floor;
+            }
+            return false;
+        }
+
+        // Each remaining intermediate gate can reduce the pending count by at
+        // most one, and the final gate can consume at most two pending signals.
+        if pending.count_ones() as usize >= remaining {
+            return false;
+        }
+        // An equivalent signal arriving no later can replace this gate.
+        if self
+            .signals
+            .iter()
+            .any(|earlier| earlier.bits == signal.bits && earlier.depth <= signal.depth)
+        {
+            return false;
+        }
+
+        self.gates.push(gate);
+        self.signals.push(signal);
+        let optimal = self.visit(remaining - 1, pending | (1 << output));
+        self.signals.pop();
+        self.gates.pop();
+        optimal
+    }
+}

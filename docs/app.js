@@ -1,0 +1,276 @@
+const $ = (id) => document.getElementById(id);
+const svgNS = "http://www.w3.org/2000/svg";
+const select = { component: null, option: 0, mode: "blocks", inputs: [] };
+let catalog = [];
+
+function html(tag, text, properties = {}) {
+  const element = document.createElement(tag);
+  Object.assign(element, properties);
+  if (text !== null) element.textContent = text;
+  return element;
+}
+
+function svg(tag, attributes = {}, text = null) {
+  const element = document.createElementNS(svgNS, tag);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  if (text !== null) element.textContent = text;
+  return element;
+}
+
+function current() {
+  const { points, fewest } = select.component;
+  return select.option === points.length ? fewest : points[select.option];
+}
+
+function setComponent(component, updateHash) {
+  select.component = component;
+  select.option = 0;
+  select.inputs = component.inputs.map(() => false);
+  if (updateHash) history.replaceState(null, "", "#" + encodeURIComponent(component.name));
+  renderCatalog();
+  $("name").textContent = component.name;
+  $("description").textContent = component.description;
+  $("pins").replaceChildren(...component.inputs.map((pin) => html("span", pin)));
+  $("coverage").textContent = component.complete ? "Complete frontier" : "Known points";
+  $("coverage").dataset.partial = !component.complete;
+  $("coverage").title = component.complete
+    ? "Every non-dominated primitive gate count and depth was found."
+    : "The search did not establish the entire primitive frontier for this component.";
+  renderOptions();
+  renderCircuit();
+}
+
+function renderCatalog() {
+  const filter = $("filter").value.trim().toLowerCase().replaceAll("_", "-");
+  const matches = catalog.filter((c) => (c.name + " " + c.description).toLowerCase().includes(filter));
+  $("count").textContent = filter ? matches.length + " / " + catalog.length : catalog.length;
+  const buttons = matches.map((component) => {
+    const button = html("button", component.name, { type: "button", title: component.description });
+    if (component === select.component) button.setAttribute("aria-current", "true");
+    button.addEventListener("click", () => {
+      setComponent(component, true);
+      $("components").querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
+    });
+    return button;
+  });
+  $("components").replaceChildren(...(buttons.length ? buttons : [html("p", "No matches")]));
+}
+
+function renderOptions() {
+  const { points, fewest } = select.component;
+  const options = [...points, fewest];
+  const buttons = options.map((point, index) => {
+    const isFewest = index === points.length;
+    let label = "Frontier circuit";
+    if (isFewest) label = "Fewest calls";
+    else if (index === 0) label = "Fewest gates";
+    else if (index === points.length - 1) label = "Lowest depth";
+    const button = html("button", null, { type: "button" });
+    button.dataset.fewest = isFewest;
+    button.setAttribute("aria-pressed", index === select.option);
+    const marker = html("span", isFewest ? "◆" : "●", { className: "marker" });
+    marker.setAttribute("aria-hidden", "true");
+    button.append(marker, html("span", label), html("span", point.gates + " gates · depth " + point.depth, { className: "coordinates" }));
+    button.addEventListener("click", () => choose(index, "list"));
+    return button;
+  });
+  $("choices").replaceChildren(...buttons);
+  drawPlot(points, fewest);
+}
+
+function choose(index, focus) {
+  select.option = index;
+  renderOptions();
+  renderCircuit();
+  const element = focus === "plot" ? $("plot").querySelectorAll(".point")[index] : $("choices").children[index];
+  element.focus({ preventScroll: true });
+}
+
+function drawPlot(points, fewest) {
+  const variants = [...points, fewest];
+  const width = 370, height = 228, left = 44, right = 349, top = 20, bottom = 181;
+  const xMax = Math.max(4, ...variants.map((p) => p.gates + 1));
+  const yMax = Math.max(4, ...variants.map((p) => p.depth + 1));
+  const x = (n) => left + n * (right - left) / xMax;
+  const y = (n) => bottom - n * (bottom - top) / yMax;
+  const chart = svg("svg", { viewBox: [0, 0, width, height].join(" "), role: "group", "aria-label": "Gate count versus depth" });
+  for (let i = 0; i <= xMax; i++) {
+    chart.append(svg("line", { x1: x(i), x2: x(i), y1: top, y2: bottom, class: "gridline" }));
+    if (xMax <= 12 || i % 2 === 0) chart.append(svg("text", { x: x(i), y: bottom + 17, "text-anchor": "middle" }, i));
+  }
+  for (let i = 0; i <= yMax; i++) {
+    chart.append(svg("line", { x1: left, x2: right, y1: y(i), y2: y(i), class: "gridline" }));
+    chart.append(svg("text", { x: left - 12, y: y(i) + 4, "text-anchor": "end" }, i));
+  }
+  chart.append(
+    svg("path", { d: "M" + left + " " + top + "V" + bottom + "H" + right, class: "axis", fill: "none" }),
+    svg("text", { x: (left + right) / 2, y: 222, "text-anchor": "middle", class: "axis-title" }, "Primitive gates"),
+    svg("text", { x: 13, y: (top + bottom) / 2, transform: "rotate(-90 13 " + (top + bottom) / 2 + ")", "text-anchor": "middle", class: "axis-title" }, "Depth"),
+  );
+  if (points.length > 1) {
+    chart.append(svg("polyline", { points: points.map((point) => x(point.gates) + "," + y(point.depth)).join(" "), class: "frontier-line" }));
+  }
+  variants.forEach((point, index) => {
+    const diamond = index === points.length;
+    const px = x(point.gates);
+    const py = y(point.depth);
+    const overlap = diamond && points.some((other) => other.gates === point.gates && other.depth === point.depth);
+    const label = (diamond ? "Fewest calls" : "Frontier circuit") + ", " + point.gates + " gates, depth " + point.depth;
+    const marker = svg("g", { class: "point", role: "button", tabindex: 0, "aria-label": label, "aria-pressed": index === select.option });
+    marker.append(svg("title", {}, label));
+    if (diamond) {
+      const offset = overlap ? 13 : 0;
+      if (overlap) marker.append(svg("line", { x1: px + 6, y1: py - 6, x2: px + offset, y2: py - offset, stroke: "#aaa9d5" }));
+      marker.append(svg("polygon", { points: "0,-7 7,0 0,7 -7,0", transform: "translate(" + (px + offset) + " " + (py - offset) + ")" }));
+    } else {
+      marker.append(svg("circle", { cx: px, cy: py, r: 7 }));
+    }
+    marker.addEventListener("click", () => choose(index, "plot"));
+    marker.addEventListener("keydown", (event) => {
+      if (event.key === " " || event.key === "Enter") {
+        event.preventDefault();
+        choose(index, "plot");
+      }
+    });
+    chart.append(marker);
+  });
+  $("plot").replaceChildren(chart);
+}
+
+function play(graph, inputs) {
+  const wires = [...inputs];
+  for (const node of graph.nodes) {
+    const pins = node.inputs.map((wire) => wires[wire]);
+    let values;
+    if (node.name === "NOT") values = [!pins[0]];
+    else if (node.name === "NAND" && pins.length === 2) values = [!(pins[0] && pins[1])];
+    else if (node.name === "NOR" && pins.length === 2) values = [!(pins[0] || pins[1])];
+    else {
+      const block = catalog.find((part) => part.inputs.length === pins.length && (part.name === node.name || part.name === node.name + pins.length));
+      const primitive = block.points[0].primitive;
+      const expanded = play(primitive, pins);
+      values = primitive.outputs.map(([, wire]) => expanded[wire]);
+    }
+    node.outputs.forEach((wire, index) => { wires[wire] = values[index]; });
+  }
+  return wires;
+}
+
+function renderCircuit() {
+  const variant = current();
+  const graph = variant[select.mode];
+  const values = play(graph, select.inputs);
+  const proof = select.option === select.component.points.length
+    ? (variant.callsMinimum ? "Proven fewest calls" : "Fewest calls found")
+    : (variant.certified ? "Proven primitive optimum at this depth" : "Known construction");
+  $("metrics").replaceChildren(
+    html("span", variant.gates + " primitive gates"),
+    html("span", "Depth " + variant.depth),
+    html("span", variant.calls + " calls"),
+    html("strong", proof),
+  );
+  drawCircuit(graph, values);
+  drawStimulus(graph, values);
+}
+
+function drawStimulus(graph, values) {
+  const controls = select.component.inputs.map((name, index) => {
+    const value = select.inputs[index];
+    const button = html("button", name + " " + Number(value), { type: "button" });
+    button.setAttribute("aria-pressed", value);
+    button.setAttribute("aria-label", "Toggle " + name + ", currently " + Number(value));
+    button.onclick = () => {
+      select.inputs[index] = !value;
+      renderCircuit();
+      $("stimulus").querySelectorAll("button")[index].focus({ preventScroll: true });
+    };
+    return button;
+  });
+  const result = html("div", null, { className: "signal-results" });
+  for (const [name, wire] of graph.outputs) {
+    const value = values[wire];
+    result.append(html("output", name + " " + Number(value), { className: value ? "high" : "" }));
+  }
+  $("stimulus").replaceChildren(html("span", "Toggle inputs"), ...controls, result);
+}
+
+function drawCircuit(graph, values) {
+  const inputs = select.component.inputs;
+  const sources = new Map(inputs.map((_, wire) => [wire, { level: 0 }]));
+  const columns = [];
+  graph.nodes.forEach((node) => {
+    const level = Math.max(...node.inputs.map((wire) => sources.get(wire).level)) + 1;
+    const entry = { ...node, level };
+    (columns[level] ??= []).push(entry);
+    node.outputs.forEach((wire) => sources.set(wire, entry));
+  });
+  columns[0] = inputs.map((name, wire) => ({ name, inputs: [], outputs: [wire], level: 0 }));
+  const last = columns.length;
+  columns[last] = graph.outputs.map(([name, wire]) => ({ name, inputs: [wire], outputs: [], level: last }));
+  const width = Math.max(310, 95 * last + 112);
+  const height = Math.max(222, 42 * Math.max(...columns.map((column) => column.length)) + 32);
+  const diagram = svg("svg", { width, height, viewBox: [0, 0, width, height].join(" "), role: "img", "aria-label": "Circuit wiring diagram" });
+  const wires = svg("g");
+  const nodes = svg("g");
+  const coordinates = new Map();
+  const position = (i, n) => 11 + (i + 1) * (height - 22) / (n + 1);
+  const spread = (i, n) => (i - (n - 1) / 2) * Math.min(7, 23 / Math.max(1, n - 1));
+  for (const column of columns) {
+    column.forEach((node, index) => {
+      const x = 35 + node.level * (width - 72) / last;
+      const y = position(index, column.length);
+      const w = Math.max(34, 7 * node.name.length + 13);
+      node.inputs.forEach((wire, pin) => {
+        const [sx, sy] = coordinates.get(wire);
+        const dx = x - w / 2;
+        const dy = y + spread(pin, node.inputs.length);
+        const mid = (sx + dx) / 2;
+        const d = "M" + sx + "," + sy + " C" + mid + "," + sy + " " + mid + "," + dy + " " + dx + "," + dy;
+        wires.append(svg("path", { d, class: values[wire] ? "wire high" : "wire" }));
+      });
+      node.outputs.forEach((wire, pin) => coordinates.set(wire, [x + w / 2, y + spread(pin, node.outputs.length)]));
+      const observed = node.outputs.length ? node.outputs : node.inputs;
+      const active = observed.some((wire) => values[wire]);
+      const group = svg("g");
+      group.append(
+        svg("title", {}, node.name),
+        svg("rect", { x: x - w / 2, y: y - 14, width: w, height: 28, rx: 5, class: active ? "gate high" : "gate" }),
+        svg("text", { x, y: y + 4, "text-anchor": "middle" }, node.name),
+      );
+      nodes.append(group);
+    });
+  }
+  diagram.append(wires, nodes);
+  $("diagram").replaceChildren(diagram);
+}
+
+function fromHash() {
+  return catalog.find((component) => "#" + encodeURIComponent(component.name) === location.hash);
+}
+
+$("filter").addEventListener("input", renderCatalog);
+document.querySelectorAll("[data-mode]").forEach((button) => {
+  button.onclick = () => {
+    select.mode = button.dataset.mode;
+    document.querySelectorAll("[data-mode]").forEach((other) => other.setAttribute("aria-pressed", other === button));
+    renderCircuit();
+  };
+});
+window.addEventListener("hashchange", () => {
+  const component = fromHash();
+  if (component) setComponent(component, false);
+});
+
+try {
+  const response = await fetch("./catalog.json");
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  catalog = await response.json();
+  setComponent(fromHash() ?? catalog.find((item) => item.points.length > 1) ?? catalog.find((item) => item.name === "OR5"), false);
+  $("panels").hidden = false;
+} catch (error) {
+  $("name").textContent = "Catalog unavailable";
+  $("description").textContent = "Reload the page to try again.";
+  console.error(error);
+} finally {
+  $("detail").setAttribute("aria-busy", "false");
+}

@@ -1,0 +1,591 @@
+use super::{Component, Netlist};
+use crate::search::{Gate, Kind};
+
+pub struct ReuseCatalog<'a> {
+    blocks: Vec<Block<'a>>,
+}
+
+struct Block<'a> {
+    component: &'a Component,
+    circuit: Netlist,
+}
+
+struct Replacement<'a> {
+    first_gate: usize,
+    last_gate: usize,
+    name: &'a str,
+    inputs: Vec<usize>,
+}
+
+impl<'a> ReuseCatalog<'a> {
+    pub fn new(components: &'a [Component]) -> Self {
+        let mut blocks: Vec<_> = components
+            .iter()
+            .filter_map(|component| {
+                let circuit = component.build();
+                (!circuit.gates.is_empty()).then_some(Block { component, circuit })
+            })
+            .collect();
+
+        // Prefer reusing multi-gate blocks when several expressions cost the same.
+        blocks.sort_by_key(|block| std::cmp::Reverse(block.circuit.gates.len()));
+        Self { blocks }
+    }
+
+    fn replacements(&self, target: &Component, circuit: &Netlist) -> Vec<Replacement<'_>> {
+        let input_count = target.inputs.len();
+        let mut costs = vec![0; circuit.gates.len() + 1];
+        let mut choices: Vec<_> = (0..circuit.gates.len()).map(|_| None).collect();
+        for start in (0..circuit.gates.len()).rev() {
+            costs[start] = 1 + costs[start + 1];
+            for block in &self.blocks {
+                if block.component.name == target.name
+                    || block.circuit.gates.len() < 2
+                    || block.circuit.outputs.len() != 1
+                {
+                    continue;
+                }
+                if let Some(replacement) = match_window(block, circuit, input_count, start) {
+                    let cost = 1 + costs[replacement.last_gate + 1];
+                    if cost < costs[start] {
+                        costs[start] = cost;
+                        choices[start] = Some(replacement);
+                    }
+                }
+            }
+        }
+
+        let mut replacements = Vec::new();
+        let mut start = 0;
+        while start < choices.len() {
+            if let Some(replacement) = choices[start].take() {
+                start = replacement.last_gate + 1;
+                replacements.push(replacement);
+            } else {
+                start += 1;
+            }
+        }
+        replacements
+    }
+}
+
+fn match_window<'a>(
+    block: &'a Block<'_>,
+    circuit: &Netlist,
+    input_count: usize,
+    start: usize,
+) -> Option<Replacement<'a>> {
+    let gate_count = block.circuit.gates.len();
+    let block_arity = block.component.inputs.len();
+    let end = start + gate_count;
+    let gates = circuit.gates.get(start..end)?;
+    let first_wire = input_count + start;
+    let output_wire = input_count + end - 1;
+    if block.circuit.outputs[0].1 != block_arity + gate_count - 1 {
+        return None;
+    }
+
+    // Only the last gate's output can be referenced outside the block.
+    let hidden = first_wire..output_wire;
+    if circuit
+        .outputs
+        .iter()
+        .any(|&(_, wire)| hidden.contains(&wire))
+        || circuit.gates[end..].iter().any(|gate| {
+            hidden.contains(&gate.left) || gate.right.is_some_and(|wire| hidden.contains(&wire))
+        })
+    {
+        return None;
+    }
+
+    let mut inputs: Vec<_> = gates
+        .iter()
+        .flat_map(|gate| [Some(gate.left), gate.right].into_iter().flatten())
+        .filter(|&wire| wire < first_wire)
+        .collect();
+    inputs.sort_unstable();
+    inputs.dedup();
+    if inputs.len() != block_arity {
+        return None;
+    }
+
+    let inputs = permutations(&mut inputs).into_iter().find(|pins| {
+        let wire = |index| {
+            pins.get(index)
+                .copied()
+                .unwrap_or_else(|| first_wire + index - block_arity)
+        };
+        gates
+            .iter()
+            .zip(&block.circuit.gates)
+            .all(|(gate, pattern)| {
+                let left = wire(pattern.left);
+                let right = pattern.right.map(wire);
+                gate.kind == pattern.kind
+                    && ((gate.left == left && gate.right == right)
+                        || (Some(gate.left) == right && gate.right == Some(left)))
+            })
+    })?;
+    Some(Replacement {
+        first_gate: start,
+        last_gate: end - 1,
+        name: block.component.call_name(),
+        inputs,
+    })
+}
+
+fn permutations(wires: &mut [usize]) -> Vec<Vec<usize>> {
+    fn visit(wires: &mut [usize], fixed: usize, output: &mut Vec<Vec<usize>>) {
+        if fixed == wires.len() {
+            output.push(wires.to_vec());
+            return;
+        }
+        for index in fixed..wires.len() {
+            wires.swap(fixed, index);
+            visit(wires, fixed + 1, output);
+            wires.swap(fixed, index);
+        }
+    }
+
+    let mut result = Vec::new();
+    visit(wires, 0, &mut result);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::components;
+
+    #[test]
+    fn descriptions_expand_within_budget_and_match_all_outputs() {
+        let components = components();
+        let catalog = ReuseCatalog::new(&components);
+        for component in &components {
+            let original = component.build();
+            let description = catalog.describe(component, &original);
+            let input_count = component.inputs.len();
+            let expanded = catalog.expand(input_count, &description);
+            let gates = expanded.gates;
+            assert_eq!(gates.len(), description.gates, "{}", component.name);
+            assert!(gates.len() <= original.gates.len(), "{}", component.name);
+            let mut depths = vec![0; input_count];
+            for gate in &gates {
+                let right = gate.right.map_or(0, |pin| depths[pin]);
+                depths.push(depths[gate.left].max(right) + 1);
+            }
+            let depth = expanded
+                .outputs
+                .iter()
+                .map(|&(_, pin)| depths[pin])
+                .max()
+                .unwrap();
+            assert_eq!(depth, description.depth, "{}", component.name);
+            assert!(depth <= original.depth, "{}", component.name);
+            for row in 0..1 << input_count {
+                let expected = crate::catalog::simulate(&original.gates, input_count, row);
+                let actual = crate::catalog::simulate(&gates, input_count, row);
+                assert_eq!(description.outputs.len(), original.outputs.len());
+                for ((name, pin), (expected_name, expected_pin)) in
+                    expanded.outputs.iter().zip(&original.outputs)
+                {
+                    assert_eq!(name, expected_name);
+                    assert_eq!(
+                        actual[*pin], expected[*expected_pin],
+                        "{} {name} row {row}",
+                        component.name
+                    );
+                }
+            }
+            let minimum = match component.name.as_str() {
+                "HALF-ADDER" | "MAJ3" => 3,
+                "OR5" | "XOR3" => 2,
+                _ => continue,
+            };
+            assert!(description.minimum_calls, "{}", component.name);
+            assert_eq!(description.calls.len(), minimum, "{}", component.name);
+        }
+    }
+
+    #[test]
+    fn reuse_groups_half_adder_carry_and_keeps_shared_wires_visible() {
+        let components = components();
+        let catalog = ReuseCatalog::new(&components);
+        let half_adder = components
+            .iter()
+            .find(|entry| entry.name == "HALF-ADDER")
+            .unwrap();
+        let mut circuit = half_adder.build();
+        let blocks = catalog.replacements(half_adder, &circuit);
+        assert_eq!(blocks.len(), 1);
+        let carry = &blocks[0];
+        assert_eq!(
+            (carry.first_gate, carry.last_gate, carry.name),
+            (1, 2, "AND")
+        );
+        assert_eq!(carry.inputs, [0, 1]);
+
+        circuit.outputs.push(("NEGATED_CARRY", 3));
+        assert!(catalog.replacements(half_adder, &circuit).is_empty());
+    }
+}
+
+#[derive(Clone)]
+pub struct Description<'a> {
+    pub calls: Vec<Call<'a>>,
+    pub outputs: Vec<(&'static str, usize)>,
+    pub gates: usize,
+    pub depth: usize,
+    pub minimum_calls: bool,
+}
+
+#[derive(Clone)]
+pub struct Call<'a> {
+    pub name: &'a str,
+    pub inputs: Vec<usize>,
+    pub outputs: Vec<usize>,
+}
+
+// This limit counts pin assignments, including assignments rejected by a bound.
+const SEARCH_BUDGET: usize = 500_000;
+
+impl ReuseCatalog<'_> {
+    pub fn describe(&self, target: &Component, circuit: &Netlist) -> Description<'_> {
+        let fallback = self.group(target, circuit);
+        self.search(
+            target,
+            circuit,
+            fallback,
+            circuit.gates.len(),
+            circuit.depth,
+        )
+    }
+
+    pub fn fewest_calls<'a>(
+        &'a self,
+        target: &Component,
+        circuit: &Netlist,
+        fallback: Description<'a>,
+    ) -> Description<'a> {
+        self.search(target, circuit, fallback, usize::MAX, usize::MAX)
+    }
+
+    fn group(&self, target: &Component, circuit: &Netlist) -> Description<'_> {
+        let input_count = target.inputs.len();
+        let mut replacements = self.replacements(target, circuit).into_iter().peekable();
+        let mut description = Description {
+            calls: Vec::new(),
+            outputs: circuit.outputs.clone(),
+            gates: circuit.gates.len(),
+            depth: circuit.depth,
+            minimum_calls: false,
+        };
+        let mut index = 0;
+        while index < circuit.gates.len() {
+            let call = if let Some(block) = replacements.next_if(|block| block.first_gate == index)
+            {
+                index = block.last_gate + 1;
+                Call {
+                    name: block.name,
+                    inputs: block.inputs,
+                    outputs: vec![input_count + index - 1],
+                }
+            } else {
+                let gate = circuit.gates[index];
+                let call = Call {
+                    name: match gate.kind {
+                        Kind::Not => "NOT",
+                        Kind::Nand => "NAND",
+                        Kind::Nor => "NOR",
+                    },
+                    inputs: [Some(gate.left), gate.right]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                    outputs: vec![input_count + index],
+                };
+                index += 1;
+                call
+            };
+            description.calls.push(call);
+        }
+
+        description
+    }
+
+    fn search<'a>(
+        &'a self,
+        target: &Component,
+        circuit: &Netlist,
+        mut description: Description<'a>,
+        gate_limit: usize,
+        depth_limit: usize,
+    ) -> Description<'a> {
+        let input_count = target.inputs.len();
+        description.minimum_calls = false;
+        let rows = 1 << input_count;
+        let mask = u64::MAX >> (64 - rows);
+        let inputs: Vec<_> = (0..input_count)
+            .map(|pin| Signal {
+                truth: (0..rows)
+                    .filter(|row| row & (1 << pin) != 0)
+                    .map(|row| 1u64 << row)
+                    .sum(),
+                depth: 0,
+            })
+            .collect();
+
+        let flat_signals = evaluate(circuit, &inputs, mask);
+        let wanted = circuit
+            .outputs
+            .iter()
+            .map(|&(name, wire)| (name, flat_signals[wire].truth))
+            .collect();
+        let mut blocks: Vec<_> = self
+            .blocks
+            .iter()
+            .filter(|block| {
+                block.component.name != target.name && block.circuit.gates.len() <= gate_limit
+            })
+            .collect();
+        blocks.sort_by_key(|block| block.component.call_name() != target.call_name());
+        let mut search = Search {
+            blocks,
+            signals: inputs,
+            wanted,
+            calls: Vec::new(),
+            budget: SEARCH_BUDGET,
+            mask,
+            depth_limit,
+            failed: HashSet::new(),
+        };
+
+        // Exhaust smaller descriptions in increasing call count. The existing
+        // wiring supplies a valid upper bound, including if the budget runs out.
+        for limit in 0..description.calls.len() {
+            match search.visit(limit, gate_limit, 0) {
+                SearchResult::Found(solution) => return solution,
+                SearchResult::Exhausted => return description,
+                SearchResult::NoMatch => {}
+            }
+        }
+        description.minimum_calls = true;
+        description
+    }
+
+    pub fn expand(&self, input_count: usize, description: &Description<'_>) -> Netlist {
+        let mut wires: HashMap<_, _> = (0..input_count).map(|pin| (pin, pin)).collect();
+        let mut gates = Vec::new();
+        for call in &description.calls {
+            let block = self
+                .blocks
+                .iter()
+                .find(|block| {
+                    block.component.call_name() == call.name
+                        && block.component.inputs.len() == call.inputs.len()
+                })
+                .expect("call refers to a catalog block");
+            let mut local: Vec<_> = call.inputs.iter().map(|pin| wires[pin]).collect();
+            for gate in &block.circuit.gates {
+                let output = input_count + gates.len();
+                gates.push(Gate {
+                    kind: gate.kind,
+                    left: local[gate.left],
+                    right: gate.right.map(|pin| local[pin]),
+                });
+                local.push(output);
+            }
+            for (&wire, &(_, pin)) in call.outputs.iter().zip(&block.circuit.outputs) {
+                wires.insert(wire, local[pin]);
+            }
+        }
+        Netlist {
+            gates,
+            outputs: description
+                .outputs
+                .iter()
+                .map(|&(name, pin)| (name, wires[&pin]))
+                .collect(),
+            depth: description.depth,
+            optimal: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Signal {
+    truth: u64,
+    depth: usize,
+}
+
+fn evaluate(circuit: &Netlist, inputs: &[Signal], mask: u64) -> Vec<Signal> {
+    let mut wires = inputs.to_vec();
+    for gate in &circuit.gates {
+        let left = wires[gate.left];
+        let right = gate.right.map(|wire| wires[wire]).unwrap_or(left);
+        let truth = match gate.kind {
+            Kind::Not => !left.truth,
+            Kind::Nand => !(left.truth & right.truth),
+            Kind::Nor => !(left.truth | right.truth),
+        } & mask;
+        wires.push(Signal {
+            truth,
+            depth: left.depth.max(right.depth) + 1,
+        });
+    }
+    wires
+}
+
+enum SearchResult<'a> {
+    Found(Description<'a>),
+    NoMatch,
+    Exhausted,
+}
+
+type SearchState = (usize, usize, Vec<(u64, usize)>);
+
+struct Search<'a> {
+    blocks: Vec<&'a Block<'a>>,
+    signals: Vec<Signal>,
+    wanted: Vec<(&'static str, u64)>,
+    calls: Vec<Call<'a>>,
+    budget: usize,
+    mask: u64,
+    depth_limit: usize,
+    failed: HashSet<SearchState>,
+}
+
+impl<'a> Search<'a> {
+    fn visit(&mut self, remaining: usize, gate_budget: usize, gates: usize) -> SearchResult<'a> {
+        let mut outputs = Vec::new();
+        let mut depth = 0;
+        let mut missing = Vec::new();
+        for &(name, truth) in &self.wanted {
+            if let Some((wire, signal)) = self
+                .signals
+                .iter()
+                .enumerate()
+                .filter(|(_, signal)| signal.truth == truth && signal.depth <= self.depth_limit)
+                .min_by_key(|(_, signal)| signal.depth)
+            {
+                outputs.push((name, wire));
+                depth = depth.max(signal.depth);
+            } else if !missing.contains(&truth) {
+                missing.push(truth);
+            }
+        }
+        if outputs.len() == self.wanted.len() {
+            return SearchResult::Found(Description {
+                calls: self.calls.clone(),
+                outputs,
+                gates,
+                depth,
+                minimum_calls: true,
+            });
+        }
+        if remaining == 0 || gate_budget == 0 {
+            return SearchResult::NoMatch;
+        }
+
+        // Future calls only depend on the available truth tables and their
+        // earliest arrivals. Different wirings can reach the same state.
+        let mut available: Vec<_> = self
+            .signals
+            .iter()
+            .filter(|signal| signal.depth <= self.depth_limit)
+            .map(|signal| (signal.truth, signal.depth))
+            .collect();
+        available.sort_unstable();
+        available.dedup_by_key(|signal| signal.0);
+        let key = (remaining, gate_budget, available);
+        if self.failed.contains(&key) {
+            return SearchResult::NoMatch;
+        }
+
+        for index in 0..self.blocks.len() {
+            let block = self.blocks[index];
+            let cost = block.circuit.gates.len();
+            if cost > gate_budget || (remaining == 1 && block.circuit.outputs.len() < missing.len())
+            {
+                continue;
+            }
+            let mut pins = Vec::with_capacity(block.component.inputs.len());
+            let mut try_call = |search: &mut Self, pins: &[usize]| {
+                search.try_call(block, pins, remaining - 1, gate_budget - cost, gates + cost)
+            };
+            let result = self.bind(block.component.inputs.len(), &mut pins, &mut try_call);
+            if !matches!(result, SearchResult::NoMatch) {
+                return result;
+            }
+        }
+        self.failed.insert(key);
+        SearchResult::NoMatch
+    }
+
+    fn bind(
+        &mut self,
+        arity: usize,
+        pins: &mut Vec<usize>,
+        try_call: &mut impl FnMut(&mut Self, &[usize]) -> SearchResult<'a>,
+    ) -> SearchResult<'a> {
+        if pins.len() == arity {
+            if self.budget == 0 {
+                return SearchResult::Exhausted;
+            }
+            self.budget -= 1;
+            return try_call(self, pins);
+        }
+        for wire in 0..self.signals.len() {
+            if self.signals[wire].depth >= self.depth_limit {
+                continue;
+            }
+            pins.push(wire);
+            let result = self.bind(arity, pins, try_call);
+            pins.pop();
+            if !matches!(result, SearchResult::NoMatch) {
+                return result;
+            }
+        }
+        SearchResult::NoMatch
+    }
+
+    fn try_call(
+        &mut self,
+        block: &'a Block<'a>,
+        pins: &[usize],
+        remaining: usize,
+        gate_budget: usize,
+        gates: usize,
+    ) -> SearchResult<'a> {
+        let inputs: Vec<_> = pins.iter().map(|&wire| self.signals[wire]).collect();
+        let expansion = evaluate(&block.circuit, &inputs, self.mask);
+        let outputs = block
+            .circuit
+            .outputs
+            .iter()
+            .map(|&(_, wire)| expansion[wire]);
+        let useful = outputs.clone().any(|output| {
+            output.depth <= self.depth_limit
+                && !self
+                    .signals
+                    .iter()
+                    .any(|earlier| earlier.truth == output.truth && earlier.depth <= output.depth)
+        });
+        if !useful {
+            return SearchResult::NoMatch;
+        }
+
+        let first = self.signals.len();
+        self.signals.extend(outputs);
+        self.calls.push(Call {
+            name: block.component.call_name(),
+            inputs: pins.to_vec(),
+            outputs: (first..self.signals.len()).collect(),
+        });
+        let result = self.visit(remaining, gate_budget, gates);
+        self.calls.pop();
+        self.signals.truncate(first);
+        result
+    }
+}
+use std::collections::{HashMap, HashSet};
