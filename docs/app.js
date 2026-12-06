@@ -170,7 +170,7 @@ function renderCircuit() {
     html("span", "Depth " + variant.depth),
     html("span", variant.calls + " calls"),
     html("strong", proof, select.option === select.component.points.length
-      ? { title: "Reuse uses smaller catalog blocks. For equal call counts, the search prefers fewer gates, then lower depth." }
+      ? { title: "Reuse uses cheaper blocks across families or smaller arities within a family. Ties favor fewer gates, then lower depth." }
       : {}),
   );
   drawCircuit(graph, values);

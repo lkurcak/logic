@@ -32,19 +32,28 @@ impl<'a> ReuseCatalog<'a> {
         Self { blocks }
     }
 
-    fn building_blocks(&self, target: &Component) -> impl Iterator<Item = &Block<'_>> {
-        let target_arity = target.inputs.len();
-        let target_cost = self
-            .blocks
+    pub(super) fn primitive_cost(&self, target: &Component) -> usize {
+        self.blocks
             .iter()
             .find(|block| block.component.name == target.name)
-            .map_or(0, |block| block.circuit.gates.len());
+            .map_or(0, |block| block.circuit.gates.len())
+    }
+
+    fn building_blocks(&self, target: &Component) -> impl Iterator<Item = &Block<'_>> {
+        let target_arity = target.inputs.len();
+        let target_family = target.call_name();
+        let target_cost = self.primitive_cost(target);
         self.blocks.iter().filter(move |block| {
+            if block.component.name == target.name {
+                return false;
+            }
             let cost = block.circuit.gates.len();
-            block.component.name != target.name
-                && (block.is_primitive()
-                    // Strict descent makes every chain of catalog calls acyclic.
-                    || (cost < target_cost && block.component.inputs.len() <= target_arity))
+            if block.component.call_name() == target_family {
+                cost <= target_cost && block.component.inputs.len() < target_arity
+            } else {
+                // Across families, only primitive leaves can bypass strict gate-cost descent.
+                block.is_primitive() || cost < target_cost
+            }
         })
     }
 
@@ -184,15 +193,34 @@ mod tests {
             for block in catalog.building_blocks(target.component) {
                 assert_ne!(block.component.name, target.component.name);
                 if !block.is_primitive() {
+                    let block_rank = (block.circuit.gates.len(), block.component.inputs.len());
+                    let target_rank = (target.circuit.gates.len(), target.component.inputs.len());
                     assert!(
-                        block.circuit.gates.len() < target.circuit.gates.len(),
+                        block_rank < target_rank,
                         "{} cannot depend on {}",
                         target.component.name,
-                        block.component.name,
+                        block.component.name
                     );
                 }
             }
         }
+    }
+
+    #[test]
+    fn reuse_follows_family_arity_and_cross_family_gate_cost() {
+        let components = components();
+        let catalog = ReuseCatalog::new(&components);
+        let allowed = |name| {
+            let target = components.iter().find(|entry| entry.name == name).unwrap();
+            catalog
+                .building_blocks(target)
+                .map(|block| block.component.name.as_str())
+                .collect::<HashSet<_>>()
+        };
+        assert!(allowed("OR4").contains("OR3"));
+        assert!(!allowed("OR3").contains("OR4"));
+        assert!(allowed("XOR2").contains("NAND3"));
+        assert!(!allowed("XOR2").contains("XNOR2"));
     }
 
     #[test]
@@ -269,7 +297,7 @@ mod tests {
             }
             let minimum = match component.name.as_str() {
                 "HALF-ADDER" | "MAJ3" => 3,
-                "OR5" | "XOR3" => 2,
+                "OR5" | "XOR2" | "XNOR2" | "XOR3" => 2,
                 _ => continue,
             };
             assert!(description.minimum_calls, "{}", component.name);
@@ -421,7 +449,7 @@ impl ReuseCatalog<'_> {
             .building_blocks(target)
             .filter(|block| block.circuit.gates.len() <= gate_limit)
             .collect();
-        blocks.sort_by_key(|block| block.circuit.gates.len());
+        blocks.sort_by_key(|block| (block.circuit.gates.len(), block.component.inputs.len()));
         let mut search = Search {
             blocks,
             signals: inputs,

@@ -12,7 +12,10 @@ const WORK_LIMIT: usize = 15_000_000;
 pub fn export() -> String {
     let components = components();
     let reuse = ReuseCatalog::new(&components);
-    array(components.iter().map(|component| {
+    let mut ranked: Vec<_> = components.iter().enumerate().collect();
+    ranked.sort_by_key(|(_, component)| (reuse.primitive_cost(component), component.inputs.len()));
+    let mut entries = vec![String::new(); components.len()];
+    for (index, component) in ranked {
         let baseline = component.build();
         let (points, complete) = frontier(component, &baseline);
         let mut options = Vec::new();
@@ -26,15 +29,16 @@ pub fn export() -> String {
         }
         let fewest = reuse.fewest_calls(component, &baseline, fewest);
         let expanded = reuse.expand(component.inputs.len(), &fewest);
-        format!(
+        entries[index] = format!(
             "{{\"name\":{},\"description\":{},\"inputs\":{},\"complete\":{complete},\"points\":{},\"fewest\":{}}}",
             quote(&component.name),
             quote(component.description),
             array(component.inputs.iter().map(|input| quote(input))),
             array(options),
             variant(&reuse, component.inputs.len(), &expanded, &fewest),
-        )
-    }))
+        );
+    }
+    array(entries)
 }
 
 fn frontier(component: &Component, baseline: &Netlist) -> (Vec<Netlist>, bool) {
