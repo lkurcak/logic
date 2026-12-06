@@ -1,7 +1,7 @@
 const GATE_HEIGHT = 28;
 const COLUMN_GAP = 58;
 const PADDING = 17;
-const SYMMETRIC = new Set(["AND", "NAND", "OR", "NOR", "XOR", "XNOR", "MAJ3"]);
+const SYMMETRIC = /^(AND|NAND|OR|NOR|XOR|XNOR)\d*$|^MAJ3$/;
 
 export function layoutCircuit(graph, inputNames) {
   const sources = new Map();
@@ -72,6 +72,7 @@ export function layoutCircuit(graph, inputNames) {
     width, height,
     nodes: columns.flat().filter((node) => node.width).map((node) => ({
       name: node.name, inputs: node.inputs, outputs: node.outputs,
+      isCall: node.level > 0 && node.level < last,
       x: node.x, y: node.y, width: node.width, height: GATE_HEIGHT,
     })),
     edges: edges.map(route),
@@ -87,7 +88,7 @@ function orderLayers(columns) {
     columns.forEach((column) => column.forEach((node, index) => { node.rank = index; }));
     for (const column of columns) {
       for (const node of column) {
-        if (!SYMMETRIC.has(node.name)) continue;
+        if (!SYMMETRIC.test(node.name ?? "")) continue;
         // These gates keep the same meaning when their input pins are swapped.
         const ordered = [...node.incoming].sort((a, b) => endpoint(a.from, "outputs") - endpoint(b.from, "outputs"));
         ordered.forEach((edge, pin) => { edge.to.visualPin = pin; });

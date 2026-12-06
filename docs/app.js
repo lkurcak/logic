@@ -24,13 +24,25 @@ function current() {
   return select.option === points.length ? fewest : points[select.option];
 }
 
+function componentHref(component) {
+  return "#" + encodeURIComponent(component.label ?? component.name);
+}
+
+function calledComponent(name, arity) {
+  return catalog.find((part) =>
+    part.inputs.length === arity && (part.label === name || part.name === name || part.name === name + arity)
+  );
+}
+
 function setComponent(component, updateHash) {
   select.component = component;
   select.option = 0;
   select.inputs = component.inputs.map(() => false);
-  if (updateHash) history.replaceState(null, "", "#" + encodeURIComponent(component.name));
+  if (updateHash) history.replaceState(null, "", componentHref(component));
   renderCatalog();
-  $("name").textContent = component.name;
+  const label = component.label ?? component.name;
+  $("name").textContent = label;
+  document.title = label + " · Logic Atlas";
   $("description").textContent = component.description;
   $("pins").replaceChildren(...component.inputs.map((pin) => html("span", pin)));
   $("coverage").textContent = component.complete ? "Complete frontier" : "Known points";
@@ -47,7 +59,7 @@ function renderCatalog() {
   const matches = catalog.filter((c) => (c.name + " " + c.description).toLowerCase().includes(filter));
   $("count").textContent = filter ? matches.length + " / " + catalog.length : catalog.length;
   const buttons = matches.map((component) => {
-    const button = html("button", component.name, { type: "button", title: component.description });
+    const button = html("button", component.label ?? component.name, { type: "button", title: component.description });
     if (component === select.component) button.setAttribute("aria-current", "true");
     button.addEventListener("click", () => {
       setComponent(component, true);
@@ -148,7 +160,7 @@ function play(graph, inputs) {
     else if (node.name === "NAND" && pins.length === 2) values = [!(pins[0] && pins[1])];
     else if (node.name === "NOR" && pins.length === 2) values = [!(pins[0] || pins[1])];
     else {
-      const block = catalog.find((part) => part.inputs.length === pins.length && (part.name === node.name || part.name === node.name + pins.length));
+      const block = calledComponent(node.name, pins.length);
       const primitive = block.points[0].primitive;
       const expanded = play(primitive, pins);
       values = primitive.outputs.map(([, wire]) => expanded[wire]);
@@ -200,7 +212,8 @@ function drawStimulus(graph, values) {
 
 function drawCircuit(graph, values) {
   const { width, height, nodes, edges } = layoutCircuit(graph, select.component.inputs);
-  const diagram = svg("svg", { width, height, viewBox: [0, 0, width, height].join(" "), role: "img", "aria-label": "Circuit wiring diagram" });
+  const componentView = select.mode === "blocks";
+  const diagram = svg("svg", { width, height, viewBox: [0, 0, width, height].join(" "), role: componentView ? "group" : "img", "aria-label": "Circuit wiring diagram" });
   const wires = svg("g");
   const gates = svg("g");
   // A subtle halo at crossings keeps separate wires visually distinct.
@@ -219,7 +232,14 @@ function drawCircuit(graph, values) {
       svg("rect", { x: node.x - node.width / 2, y: node.y - node.height / 2, width: node.width, height: node.height, rx: 5, class: active ? "gate high" : "gate" }),
       svg("text", { x: node.x, y: node.y + 4, "text-anchor": "middle" }, node.name),
     );
-    gates.append(group);
+    const component = componentView && node.isCall && calledComponent(node.name, node.inputs.length);
+    if (component && component !== select.component) {
+      const link = svg("a", { href: componentHref(component), class: "gate-link", "aria-label": "Open " + node.name + " catalog entry", tabindex: 0 });
+      link.append(group);
+      gates.append(link);
+    } else {
+      gates.append(group);
+    }
   }
 
   diagram.append(wires, gates);
@@ -230,7 +250,13 @@ function drawCircuit(graph, values) {
 }
 
 function fromHash() {
-  return catalog.find((component) => "#" + encodeURIComponent(component.name) === location.hash);
+  return catalog.find((component) =>
+    componentHref(component) === location.hash || "#" + encodeURIComponent(component.name) === location.hash
+  );
+}
+
+function defaultComponent() {
+  return catalog.find((item) => item.points.length > 1) ?? catalog.find((item) => item.name === "OR5");
 }
 
 $("filter").addEventListener("input", renderCatalog);
@@ -242,15 +268,18 @@ document.querySelectorAll("[data-mode]").forEach((button) => {
   };
 });
 window.addEventListener("hashchange", () => {
-  const component = fromHash();
-  if (component) setComponent(component, false);
+  const component = fromHash() ?? defaultComponent();
+  if (component) {
+    setComponent(component, false);
+    $("name").focus();
+  }
 });
 
 try {
   const response = await fetch("./catalog.json");
   if (!response.ok) throw new Error("HTTP " + response.status);
   catalog = await response.json();
-  setComponent(fromHash() ?? catalog.find((item) => item.points.length > 1) ?? catalog.find((item) => item.name === "OR5"), false);
+  setComponent(fromHash() ?? defaultComponent(), false);
   $("panels").hidden = false;
 } catch (error) {
   $("name").textContent = "Catalog unavailable";

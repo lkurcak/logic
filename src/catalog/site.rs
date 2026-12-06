@@ -30,8 +30,9 @@ pub fn export() -> String {
         let fewest = reuse.fewest_calls(component, &baseline, fewest);
         let expanded = reuse.expand(component.inputs.len(), &fewest);
         entries[index] = format!(
-            "{{\"name\":{},\"description\":{},\"inputs\":{},\"complete\":{complete},\"points\":{},\"fewest\":{}}}",
+            "{{\"name\":{},\"label\":{},\"description\":{},\"inputs\":{},\"complete\":{complete},\"points\":{},\"fewest\":{}}}",
             quote(&component.name),
+            quote(component.call_name()),
             quote(component.description),
             array(component.inputs.iter().map(|input| quote(input))),
             array(options),

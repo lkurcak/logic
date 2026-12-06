@@ -30,7 +30,7 @@ fn main() -> ExitCode {
         [arg] if arg == "-h" || arg == "--help" => println!("{USAGE}"),
         [arg] if arg == "list" => {
             for component in &catalog {
-                println!("{:<12} {}", component.name, component.description);
+                println!("{:<12} {}", component.call_name(), component.description);
             }
         }
         [arg] if arg == "all" => {
@@ -49,7 +49,7 @@ fn main() -> ExitCode {
                 let key = name.replace('_', "-");
                 let Some(component) = catalog.iter().find(|entry| {
                     entry.name.eq_ignore_ascii_case(&key)
-                        || entry.inputs.len() == 2 && entry.call_name().eq_ignore_ascii_case(&key)
+                        || entry.call_name().eq_ignore_ascii_case(&key)
                 }) else {
                     eprintln!("Unknown component '{name}'. Run 'logic list' for available names.");
                     return ExitCode::FAILURE;
@@ -76,7 +76,7 @@ fn print_component(component: &Component, reuse: Option<&ReuseCatalog<'_>>) {
         let description = reuse.describe(component, &circuit);
         println!(
             "{}: {} gates, depth {} ({status}), {} calls ({})",
-            component.name,
+            component.call_name(),
             description.gates,
             description.depth,
             description.calls.len(),
@@ -111,7 +111,7 @@ fn print_component(component: &Component, reuse: Option<&ReuseCatalog<'_>>) {
     }
     println!(
         "{}: {} gates, depth {} ({status})",
-        component.name,
+        component.call_name(),
         circuit.gates.len(),
         circuit.depth
     );

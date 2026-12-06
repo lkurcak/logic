@@ -28,11 +28,19 @@ pub struct Netlist {
 }
 
 impl Component {
-    pub fn call_name(&self) -> &str {
+    pub fn family_name(&self) -> &str {
         let family = self.name.trim_end_matches(|c: char| c.is_ascii_digit());
         match family {
             "AND" | "NAND" | "OR" | "NOR" | "XOR" | "XNOR" => family,
             _ => &self.name,
+        }
+    }
+
+    pub fn call_name(&self) -> &str {
+        if self.inputs.len() == 2 {
+            self.family_name()
+        } else {
+            &self.name
         }
     }
 

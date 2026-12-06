@@ -41,14 +41,14 @@ impl<'a> ReuseCatalog<'a> {
 
     fn building_blocks(&self, target: &Component) -> impl Iterator<Item = &Block<'_>> {
         let target_arity = target.inputs.len();
-        let target_family = target.call_name();
+        let target_family = target.family_name();
         let target_cost = self.primitive_cost(target);
         self.blocks.iter().filter(move |block| {
             if block.component.name == target.name {
                 return false;
             }
             let cost = block.circuit.gates.len();
-            if block.component.call_name() == target_family {
+            if block.component.family_name() == target_family {
                 cost <= target_cost && block.component.inputs.len() < target_arity
             } else {
                 // Across families, only primitive leaves can bypass strict gate-cost descent.
@@ -217,6 +217,15 @@ mod tests {
                 .map(|block| block.component.name.as_str())
                 .collect::<HashSet<_>>()
         };
+        let label = |name| {
+            components
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap()
+                .call_name()
+        };
+        assert_eq!(label("OR2"), "OR");
+        assert_eq!(label("OR3"), "OR3");
         assert!(allowed("OR4").contains("OR3"));
         assert!(!allowed("OR3").contains("OR4"));
         assert!(allowed("XOR2").contains("NAND3"));
