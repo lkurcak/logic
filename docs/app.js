@@ -1,3 +1,5 @@
+import { layoutCircuit, wirePath } from "./layout.js";
+
 const $ = (id) => document.getElementById(id);
 const svgNS = "http://www.w3.org/2000/svg";
 const select = { component: null, option: 0, mode: "blocks", inputs: [] };
@@ -195,53 +197,34 @@ function drawStimulus(graph, values) {
 }
 
 function drawCircuit(graph, values) {
-  const inputs = select.component.inputs;
-  const sources = new Map(inputs.map((_, wire) => [wire, { level: 0 }]));
-  const columns = [];
-  graph.nodes.forEach((node) => {
-    const level = Math.max(...node.inputs.map((wire) => sources.get(wire).level)) + 1;
-    const entry = { ...node, level };
-    (columns[level] ??= []).push(entry);
-    node.outputs.forEach((wire) => sources.set(wire, entry));
-  });
-  columns[0] = inputs.map((name, wire) => ({ name, inputs: [], outputs: [wire], level: 0 }));
-  const last = columns.length;
-  columns[last] = graph.outputs.map(([name, wire]) => ({ name, inputs: [wire], outputs: [], level: last }));
-  const width = Math.max(310, 95 * last + 112);
-  const height = Math.max(222, 42 * Math.max(...columns.map((column) => column.length)) + 32);
+  const { width, height, nodes, edges } = layoutCircuit(graph, select.component.inputs);
   const diagram = svg("svg", { width, height, viewBox: [0, 0, width, height].join(" "), role: "img", "aria-label": "Circuit wiring diagram" });
   const wires = svg("g");
-  const nodes = svg("g");
-  const coordinates = new Map();
-  const position = (i, n) => 11 + (i + 1) * (height - 22) / (n + 1);
-  const spread = (i, n) => (i - (n - 1) / 2) * Math.min(7, 23 / Math.max(1, n - 1));
-  for (const column of columns) {
-    column.forEach((node, index) => {
-      const x = 35 + node.level * (width - 72) / last;
-      const y = position(index, column.length);
-      const w = Math.max(34, 7 * node.name.length + 13);
-      node.inputs.forEach((wire, pin) => {
-        const [sx, sy] = coordinates.get(wire);
-        const dx = x - w / 2;
-        const dy = y + spread(pin, node.inputs.length);
-        const mid = (sx + dx) / 2;
-        const d = "M" + sx + "," + sy + " C" + mid + "," + sy + " " + mid + "," + dy + " " + dx + "," + dy;
-        wires.append(svg("path", { d, class: values[wire] ? "wire high" : "wire" }));
-      });
-      node.outputs.forEach((wire, pin) => coordinates.set(wire, [x + w / 2, y + spread(pin, node.outputs.length)]));
-      const observed = node.outputs.length ? node.outputs : node.inputs;
-      const active = observed.some((wire) => values[wire]);
-      const group = svg("g");
-      group.append(
-        svg("title", {}, node.name),
-        svg("rect", { x: x - w / 2, y: y - 14, width: w, height: 28, rx: 5, class: active ? "gate high" : "gate" }),
-        svg("text", { x, y: y + 4, "text-anchor": "middle" }, node.name),
-      );
-      nodes.append(group);
-    });
+  const gates = svg("g");
+  // A subtle halo at crossings keeps separate wires visually distinct.
+  for (const edge of edges) {
+    const d = wirePath(edge);
+    const path = svg("path", { d, class: values[edge.wire] ? "wire high" : "wire" });
+    wires.append(svg("path", { d, class: "wire-halo" }), path);
   }
-  diagram.append(wires, nodes);
-  $("diagram").replaceChildren(diagram);
+
+  for (const node of nodes) {
+    const observed = node.outputs.length ? node.outputs : node.inputs;
+    const active = observed.some((wire) => values[wire]);
+    const group = svg("g");
+    group.append(
+      svg("title", {}, node.name),
+      svg("rect", { x: node.x - node.width / 2, y: node.y - node.height / 2, width: node.width, height: node.height, rx: 5, class: active ? "gate high" : "gate" }),
+      svg("text", { x: node.x, y: node.y + 4, "text-anchor": "middle" }, node.name),
+    );
+    gates.append(group);
+  }
+
+  diagram.append(wires, gates);
+  const scroller = $("diagram");
+  const { scrollLeft, scrollTop } = scroller;
+  scroller.replaceChildren(diagram);
+  scroller.scrollTo(scrollLeft, scrollTop);
 }
 
 function fromHash() {

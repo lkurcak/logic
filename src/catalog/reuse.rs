@@ -158,6 +158,17 @@ mod tests {
     use crate::catalog::components;
 
     #[test]
+    fn fewest_calls_does_not_pad_a_two_input_gate() {
+        let components = components();
+        let catalog = ReuseCatalog::new(&components);
+        let target = components.iter().find(|entry| entry.name == "OR2").unwrap();
+        let original = target.build();
+        let fewest = catalog.fewest_calls(target, &original, catalog.describe(target, &original));
+        assert!(fewest.minimum_calls);
+        assert_eq!((fewest.calls.len(), fewest.gates, fewest.depth), (2, 2, 2));
+    }
+
+    #[test]
     fn descriptions_expand_within_budget_and_match_all_outputs() {
         let components = components();
         let catalog = ReuseCatalog::new(&components);
@@ -536,7 +547,14 @@ impl<'a> Search<'a> {
             return try_call(self, pins);
         }
         for wire in 0..self.signals.len() {
-            if self.signals[wire].depth >= self.depth_limit {
+            let signal = self.signals[wire];
+            // A block call represents distinct arguments. Tying equivalent
+            // signals together can disguise a smaller-arity call.
+            if signal.depth >= self.depth_limit
+                || pins
+                    .iter()
+                    .any(|&pin| self.signals[pin].truth == signal.truth)
+            {
                 continue;
             }
             pins.push(wire);

@@ -15,7 +15,7 @@ Each entry shows the input pins, gate connections, output pins, gate count, and 
 
 With `--reuse`, the catalog minimizes the number of component calls, counting primitive gates as calls too. It tries equivalent wirings in increasing call count, reusing signals across calls where helpful. The expanded circuit must match all outputs and stay within the catalog entry's primitive gate count and depth. The entry under lookup is excluded from reuse to avoid a call to itself.
 
-**Minimum** means every smaller call count was ruled out using the catalog's fixed block implementations. **Best found** means the search reached its limit of 500,000 pin assignments before proving a minimum. This search treats each call as one instance of its catalog implementation, with sharing through the pins. Gate-family calls infer arity from the argument count, so `OR(A, B, C, D)` refers to `OR4`. Look up a block without `--reuse` to see its primitive implementation.
+**Minimum** means every smaller call count was ruled out using the catalog's fixed block implementations. **Best found** means the search reached its limit of 500,000 pin assignments before proving a minimum. Each call uses logically distinct signals for its input pins, so padding a gate with repeated arguments never counts as reuse. A signal can feed any number of separate calls. Gate-family calls infer arity from the argument count, so `OR(A, B, C, D)` refers to `OR4`. Look up a block without `--reuse` to see its primitive implementation.
 
 Run `cargo test` to simulate every catalog entry over all input assignments.
 
