@@ -42,7 +42,8 @@ impl<'a> ReuseCatalog<'a> {
         self.blocks.iter().filter(move |block| {
             let cost = block.circuit.gates.len();
             block.component.name != target.name
-                && (cost == 1
+                && (block.is_primitive()
+                    // Strict descent makes every chain of catalog calls acyclic.
                     || (cost < target_cost && block.component.inputs.len() <= target_arity))
         })
     }
@@ -78,6 +79,12 @@ impl<'a> ReuseCatalog<'a> {
             }
         }
         replacements
+    }
+}
+
+impl Block<'_> {
+    fn is_primitive(&self) -> bool {
+        matches!(self.component.name.as_str(), "NAND2" | "NOR2" | "NOT")
     }
 }
 
@@ -168,6 +175,25 @@ fn permutations(wires: &mut [usize]) -> Vec<Vec<usize>> {
 mod tests {
     use super::*;
     use crate::catalog::components;
+
+    #[test]
+    fn catalog_dependencies_always_descend_to_primitives() {
+        let components = components();
+        let catalog = ReuseCatalog::new(&components);
+        for target in &catalog.blocks {
+            for block in catalog.building_blocks(target.component) {
+                assert_ne!(block.component.name, target.component.name);
+                if !block.is_primitive() {
+                    assert!(
+                        block.circuit.gates.len() < target.circuit.gates.len(),
+                        "{} cannot depend on {}",
+                        target.component.name,
+                        block.component.name,
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn fewest_calls_does_not_pad_a_two_input_gate() {
