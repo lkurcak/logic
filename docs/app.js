@@ -2,7 +2,7 @@ import { layoutCircuit, wirePath } from "./layout.js";
 
 const $ = (id) => document.getElementById(id);
 const svgNS = "http://www.w3.org/2000/svg";
-const select = { component: null, option: 0, mode: "blocks", inputs: [] };
+const select = { component: null, option: 0, wiring: 0, mode: "blocks", inputs: [] };
 let catalog = [];
 
 function html(tag, text, properties = {}) {
@@ -19,9 +19,14 @@ function svg(tag, attributes = {}, text = null) {
   return element;
 }
 
-function current() {
+function currentPoint() {
   const { points, fewest } = select.component;
   return select.option === points.length ? fewest : points[select.option];
+}
+
+function current() {
+  const point = currentPoint();
+  return select.wiring === 0 ? point : point.alternatives[select.wiring - 1];
 }
 
 function componentHref(component) {
@@ -37,6 +42,7 @@ function calledComponent(name, arity) {
 function setComponent(component, updateHash) {
   select.component = component;
   select.option = 0;
+  select.wiring = 0;
   select.inputs = component.inputs.map(() => false);
   if (updateHash) history.replaceState(null, "", componentHref(component));
   renderCatalog();
@@ -51,6 +57,7 @@ function setComponent(component, updateHash) {
     ? "Every non-dominated primitive gate count and depth was found."
     : "The search did not establish the entire primitive frontier for this component.";
   renderOptions();
+  renderAlternatives();
   renderCircuit();
 }
 
@@ -93,11 +100,28 @@ function renderOptions() {
 }
 
 function choose(index, focus) {
+  if (index !== select.option) select.wiring = 0;
   select.option = index;
   renderOptions();
+  renderAlternatives();
   renderCircuit();
   const element = focus === "plot" ? $("plot").querySelectorAll(".point")[index] : $("choices").children[index];
   element.focus({ preventScroll: true });
+}
+
+function renderAlternatives() {
+  const point = currentPoint();
+  const alternatives = point.alternatives ?? [];
+  const partial = point.alternativesComplete === false;
+  $("alternatives").hidden = !partial && alternatives.length === 0;
+  $("wiring-choice").hidden = alternatives.length === 0;
+  $("wiring-status").textContent = partial ? "Partial list" : "";
+  const total = alternatives.length + 1;
+  $("wiring").replaceChildren(...[point, ...alternatives].map((wiring, index) => {
+    const gates = wiring.primitive.nodes.map((node) => node.name).join(", ");
+    return html("option", (index + 1) + " of " + total + " · " + gates, { value: index });
+  }));
+  $("wiring").value = select.wiring;
 }
 
 function drawPlot(points, fewest) {
@@ -232,7 +256,8 @@ function drawCircuit(graph, values) {
       svg("rect", { x: node.x - node.width / 2, y: node.y - node.height / 2, width: node.width, height: node.height, rx: 5, class: active ? "gate high" : "gate" }),
       svg("text", { x: node.x, y: node.y + 4, "text-anchor": "middle" }, node.name),
     );
-    const component = componentView && node.isCall && calledComponent(node.name, node.inputs.length);
+    const primitive = node.name === "NOT" || node.name === "NAND" || node.name === "NOR";
+    const component = componentView && node.isCall && !primitive && calledComponent(node.name, node.inputs.length);
     if (component && component !== select.component) {
       const link = svg("a", { href: componentHref(component), class: "gate-link", "aria-label": "Open " + node.name + " catalog entry", tabindex: 0 });
       link.append(group);
@@ -260,6 +285,10 @@ function defaultComponent() {
 }
 
 $("filter").addEventListener("input", renderCatalog);
+$("wiring").addEventListener("change", (event) => {
+  select.wiring = Number(event.target.value);
+  renderCircuit();
+});
 document.querySelectorAll("[data-mode]").forEach((button) => {
   button.onclick = () => {
     select.mode = button.dataset.mode;

@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{collections::HashSet, fmt};
 
 #[derive(Clone, Copy)]
 pub struct TruthTable {
@@ -74,6 +74,28 @@ pub struct Circuit {
     pub depth: usize,
 }
 
+/// Canonical wiring for a minimum circuit with named inputs. At a certified
+/// minimum, two distinct gates cannot implement the same structural subtree.
+pub fn wiring_key(input_count: usize, gates: &[Gate], output: usize) -> String {
+    let mut keys: Vec<_> = (0..input_count).map(|pin| pin.to_string()).collect();
+    for gate in gates {
+        let left = &keys[gate.left];
+        let expression = if let Some(right) = gate.right {
+            let right = &keys[right];
+            let (left, right) = if left <= right {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            format!("{}({left},{right})", gate.kind)
+        } else {
+            format!("{}({left})", gate.kind)
+        };
+        keys.push(expression);
+    }
+    keys.swap_remove(output)
+}
+
 #[derive(Clone, Copy)]
 struct Signal {
     bits: u64,
@@ -85,6 +107,7 @@ struct Search {
     signals: Vec<Signal>,
     gates: Vec<Gate>,
     best: Option<Circuit>,
+    ties: Option<Vec<Circuit>>,
     depth_floor: usize,
     max_depth: usize,
     budget: usize,
@@ -117,21 +140,7 @@ pub fn find_bounded(
     }
 
     let required = target.required_inputs();
-    let mut search = Search {
-        target,
-        signals: inputs
-            .iter()
-            .map(|input| Signal {
-                bits: input.bits,
-                depth: 0,
-            })
-            .collect(),
-        gates: Vec::new(),
-        best: None,
-        depth_floor: required.count_ones().max(1).next_power_of_two().ilog2() as usize,
-        max_depth,
-        budget,
-    };
+    let mut search = Search::new(target, inputs, required, max_depth, budget);
     let depth_gate_limit = 1usize
         .checked_shl(max_depth.min(usize::BITS as usize) as u32)
         .map_or(usize::MAX, |nodes| nodes - 1);
@@ -147,7 +156,59 @@ pub fn find_bounded(
     (None, true)
 }
 
+/// Enumerate distinct wirings at a certified gate count and depth.
+pub fn find_ties(
+    target: TruthTable,
+    gate_count: usize,
+    depth: usize,
+    budget: usize,
+) -> (Vec<Circuit>, bool) {
+    if gate_count == 0 {
+        return (Vec::new(), true);
+    }
+    assert!(gate_count <= u64::BITS as usize - target.input_count);
+    let required = target.required_inputs();
+    let mut search = Search::new(target, target.input_tables(), required, depth, budget);
+    search.ties = Some(Vec::new());
+    search.visit(gate_count, required);
+    let mut seen = HashSet::new();
+    let mut ties = search.ties.unwrap();
+    ties.retain(|circuit| {
+        seen.insert(wiring_key(
+            target.input_count,
+            &circuit.gates,
+            circuit.output,
+        ))
+    });
+    (ties, search.budget != 0)
+}
+
 impl Search {
+    fn new(
+        target: TruthTable,
+        inputs: Vec<TruthTable>,
+        required: u64,
+        max_depth: usize,
+        budget: usize,
+    ) -> Self {
+        Self {
+            target,
+            signals: inputs
+                .into_iter()
+                .map(|input| Signal {
+                    bits: input.bits,
+                    depth: 0,
+                })
+                .collect(),
+            gates: Vec::new(),
+            best: None,
+            ties: None,
+            depth_floor: required.count_ones().max(1).next_power_of_two().ilog2() as usize,
+            max_depth,
+            budget,
+        }
+    }
+
     // Every required input and every constructed gate must have a path to the
     // output. The pending mask tracks the ones no gate has used yet.
     fn visit(&mut self, remaining: usize, pending: u64) -> bool {
@@ -229,11 +290,18 @@ impl Search {
             if pending == 0 && signal.bits == self.target.bits {
                 let mut gates = self.gates.clone();
                 gates.push(gate);
-                self.best = Some(Circuit {
+                let circuit = Circuit {
                     gates,
                     output,
                     depth: signal.depth,
-                });
+                };
+                if let Some(ties) = &mut self.ties {
+                    if signal.depth == self.max_depth {
+                        ties.push(circuit);
+                    }
+                    return false;
+                }
+                self.best = Some(circuit);
                 return signal.depth == self.depth_floor;
             }
             return false;

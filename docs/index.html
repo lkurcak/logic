@@ -37,6 +37,10 @@
           <section class="panel schematic">
             <div class="panel-heading"><h3>Circuit</h3><div class="toggle" role="group" aria-label="Circuit view"><button type="button" data-mode="blocks" aria-pressed="true">Components</button><button type="button" data-mode="primitive" aria-pressed="false">Primitives</button></div></div>
             <div class="metrics" id="metrics" aria-live="polite"></div>
+            <div class="alternatives" id="alternatives" hidden>
+              <label id="wiring-choice">Tied wirings <select id="wiring"></select></label>
+              <span id="wiring-status"></span>
+            </div>
             <div class="diagram" id="diagram"></div>
             <div class="stimulus" id="stimulus" aria-label="Input values"></div>
           </section>

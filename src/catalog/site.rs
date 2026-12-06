@@ -4,7 +4,7 @@ use super::{
     Component, Netlist, Recipe, components,
     reuse::{Description, ReuseCatalog},
 };
-use crate::search::{TruthTable, find_bounded};
+use crate::search::{TruthTable, find_bounded, find_ties, wiring_key};
 
 const GATE_LIMIT: usize = 8;
 const WORK_LIMIT: usize = 15_000_000;
@@ -25,7 +25,7 @@ pub fn export() -> String {
             if display.rank() < fewest.rank() {
                 fewest = display.clone();
             }
-            options.push(variant(&reuse, component.inputs.len(), &point, &display));
+            options.push(point_variant(&reuse, component, &point, &display));
         }
         let fewest = reuse.fewest_calls(component, &baseline, fewest);
         let expanded = reuse.expand(component.inputs.len(), &fewest);
@@ -40,6 +40,47 @@ pub fn export() -> String {
         );
     }
     array(entries)
+}
+
+fn point_variant(
+    reuse: &ReuseCatalog<'_>,
+    component: &Component,
+    point: &Netlist,
+    display: &Description<'_>,
+) -> String {
+    let input_count = component.inputs.len();
+    let mut entry = variant(reuse, input_count, point, display);
+    let Recipe::Exact { truth, .. } = component.recipe else {
+        return entry;
+    };
+    if !point.optimal || point.gates.is_empty() {
+        return entry;
+    }
+
+    let target = TruthTable::from_fn(input_count, |row| truth(row, input_count));
+    let (ties, complete) = find_ties(target, point.gates.len(), point.depth, WORK_LIMIT);
+    let displayed = reuse.expand(input_count, display);
+    let selected = wiring_key(input_count, &displayed.gates, displayed.outputs[0].1);
+    let alternatives = array(ties.into_iter().filter_map(|circuit| {
+        if wiring_key(input_count, &circuit.gates, circuit.output) == selected {
+            return None;
+        }
+        let alternative = Netlist {
+            gates: circuit.gates,
+            outputs: vec![("Y", circuit.output)],
+            depth: circuit.depth,
+            optimal: true,
+        };
+        let grouped = reuse.group(component, &alternative);
+        Some(variant(reuse, input_count, &alternative, &grouped))
+    }));
+    entry.pop();
+    write!(
+        entry,
+        ",\"alternatives\":{alternatives},\"alternativesComplete\":{complete}}}"
+    )
+    .unwrap();
+    entry
 }
 
 fn frontier(component: &Component, baseline: &Netlist) -> (Vec<Netlist>, bool) {
@@ -157,6 +198,43 @@ fn quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::{Gate, Kind};
+
+    #[test]
+    fn nand4_alternatives_include_parallel_nands() {
+        let target = TruthTable::from_fn(4, |row| row != 15);
+        let (ties, complete) = find_ties(target, 4, 3, WORK_LIMIT);
+        let expected = [
+            Gate {
+                kind: Kind::Nand,
+                left: 0,
+                right: Some(1),
+            },
+            Gate {
+                kind: Kind::Nand,
+                left: 2,
+                right: Some(3),
+            },
+            Gate {
+                kind: Kind::Nor,
+                left: 4,
+                right: Some(5),
+            },
+            Gate {
+                kind: Kind::Not,
+                left: 6,
+                right: None,
+            },
+        ];
+        let keys: std::collections::HashSet<_> = ties
+            .iter()
+            .map(|circuit| wiring_key(4, &circuit.gates, circuit.output))
+            .collect();
+        assert!(complete);
+        assert_eq!(ties.len(), 39);
+        assert_eq!(keys.len(), ties.len());
+        assert!(keys.contains(&wiring_key(4, &expected, 7)));
+    }
 
     #[test]
     fn tradeoff_has_two_certified_points() {

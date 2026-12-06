@@ -383,7 +383,7 @@ impl ReuseCatalog<'_> {
         self.search(target, circuit, fallback, usize::MAX, usize::MAX)
     }
 
-    fn group(&self, target: &Component, circuit: &Netlist) -> Description<'_> {
+    pub(super) fn group(&self, target: &Component, circuit: &Netlist) -> Description<'_> {
         let input_count = target.inputs.len();
         let mut replacements = self.replacements(target, circuit).into_iter().peekable();
         let mut description = Description {
