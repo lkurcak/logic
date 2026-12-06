@@ -29,6 +29,24 @@ impl TruthTable {
             .collect()
     }
 
+    pub fn input_symmetries(self) -> Vec<Vec<usize>> {
+        let mut pins: Vec<_> = (0..self.input_count).collect();
+        permutations(&mut pins)
+            .into_iter()
+            .filter(|permutation| {
+                (0..1 << self.input_count).all(|row| {
+                    let renamed = permutation
+                        .iter()
+                        .enumerate()
+                        .fold(0, |renamed, (pin, &new_pin)| {
+                            renamed | (((row >> pin) & 1) << new_pin)
+                        });
+                    ((self.bits >> row) ^ (self.bits >> renamed)) & 1 == 0
+                })
+            })
+            .collect()
+    }
+
     fn required_inputs(self) -> u64 {
         let mut required = 0;
         for wire in 0..self.input_count {
@@ -74,10 +92,19 @@ pub struct Circuit {
     pub depth: usize,
 }
 
+/// Canonical wiring up to input permutations that preserve the truth table.
+pub fn wiring_class_key(symmetries: &[Vec<usize>], gates: &[Gate], output: usize) -> String {
+    symmetries
+        .iter()
+        .map(|pins| wiring_key(pins.iter().copied(), gates, output))
+        .min()
+        .expect("identity is an input symmetry")
+}
+
 /// Canonical wiring for a minimum circuit with named inputs. At a certified
 /// minimum, two distinct gates cannot implement the same structural subtree.
-pub fn wiring_key(input_count: usize, gates: &[Gate], output: usize) -> String {
-    let mut keys: Vec<_> = (0..input_count).map(|pin| pin.to_string()).collect();
+pub fn wiring_key(pins: impl Iterator<Item = usize>, gates: &[Gate], output: usize) -> String {
+    let mut keys: Vec<_> = pins.map(|pin| pin.to_string()).collect();
     for gate in gates {
         let left = &keys[gate.left];
         let expression = if let Some(right) = gate.right {
@@ -94,6 +121,24 @@ pub fn wiring_key(input_count: usize, gates: &[Gate], output: usize) -> String {
         keys.push(expression);
     }
     keys.swap_remove(output)
+}
+
+pub fn permutations(wires: &mut [usize]) -> Vec<Vec<usize>> {
+    fn visit(wires: &mut [usize], fixed: usize, output: &mut Vec<Vec<usize>>) {
+        if fixed == wires.len() {
+            output.push(wires.to_vec());
+            return;
+        }
+        for index in fixed..wires.len() {
+            wires.swap(fixed, index);
+            visit(wires, fixed + 1, output);
+            wires.swap(fixed, index);
+        }
+    }
+
+    let mut result = Vec::new();
+    visit(wires, 0, &mut result);
+    result
 }
 
 #[derive(Clone, Copy)]
@@ -175,7 +220,7 @@ pub fn find_ties(
     let mut ties = search.ties.unwrap();
     ties.retain(|circuit| {
         seen.insert(wiring_key(
-            target.input_count,
+            0..target.input_count,
             &circuit.gates,
             circuit.output,
         ))

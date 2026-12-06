@@ -1,5 +1,5 @@
 use super::{Component, Netlist};
-use crate::search::{Gate, Kind};
+use crate::search::{Gate, Kind, permutations};
 
 pub struct ReuseCatalog<'a> {
     blocks: Vec<Block<'a>>,
@@ -160,24 +160,6 @@ fn match_window<'a>(
         name: block.component.call_name(),
         inputs,
     })
-}
-
-fn permutations(wires: &mut [usize]) -> Vec<Vec<usize>> {
-    fn visit(wires: &mut [usize], fixed: usize, output: &mut Vec<Vec<usize>>) {
-        if fixed == wires.len() {
-            output.push(wires.to_vec());
-            return;
-        }
-        for index in fixed..wires.len() {
-            wires.swap(fixed, index);
-            visit(wires, fixed + 1, output);
-            wires.swap(fixed, index);
-        }
-    }
-
-    let mut result = Vec::new();
-    visit(wires, 0, &mut result);
-    result
 }
 
 #[cfg(test)]

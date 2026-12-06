@@ -1,10 +1,10 @@
-use std::fmt::Write as _;
+use std::{collections::HashSet, fmt::Write as _};
 
 use super::{
     Component, Netlist, Recipe, components,
     reuse::{Description, ReuseCatalog},
 };
-use crate::search::{TruthTable, find_bounded, find_ties, wiring_key};
+use crate::search::{TruthTable, find_bounded, find_ties, wiring_class_key};
 
 const GATE_LIMIT: usize = 8;
 const WORK_LIMIT: usize = 15_000_000;
@@ -60,9 +60,18 @@ fn point_variant(
     let target = TruthTable::from_fn(input_count, |row| truth(row, input_count));
     let (ties, complete) = find_ties(target, point.gates.len(), point.depth, WORK_LIMIT);
     let displayed = reuse.expand(input_count, display);
-    let selected = wiring_key(input_count, &displayed.gates, displayed.outputs[0].1);
+    let symmetries = target.input_symmetries();
+    let mut represented = HashSet::from([wiring_class_key(
+        &symmetries,
+        &displayed.gates,
+        displayed.outputs[0].1,
+    )]);
     let alternatives = array(ties.into_iter().filter_map(|circuit| {
-        if wiring_key(input_count, &circuit.gates, circuit.output) == selected {
+        if !represented.insert(wiring_class_key(
+            &symmetries,
+            &circuit.gates,
+            circuit.output,
+        )) {
             return None;
         }
         let alternative = Netlist {
@@ -198,7 +207,7 @@ fn quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::{Gate, Kind};
+    use crate::search::{Gate, Kind, wiring_key};
 
     #[test]
     fn nand4_alternatives_include_parallel_nands() {
@@ -226,14 +235,35 @@ mod tests {
                 right: None,
             },
         ];
-        let keys: std::collections::HashSet<_> = ties
+        let keys: HashSet<_> = ties
             .iter()
-            .map(|circuit| wiring_key(4, &circuit.gates, circuit.output))
+            .map(|circuit| wiring_key(0..4, &circuit.gates, circuit.output))
             .collect();
         assert!(complete);
         assert_eq!(ties.len(), 39);
         assert_eq!(keys.len(), ties.len());
-        assert!(keys.contains(&wiring_key(4, &expected, 7)));
+        assert!(keys.contains(&wiring_key(0..4, &expected, 7)));
+
+        let symmetries = target.input_symmetries();
+        let classes: HashSet<_> = ties
+            .iter()
+            .map(|circuit| wiring_class_key(&symmetries, &circuit.gates, circuit.output))
+            .collect();
+        assert_eq!(symmetries.len(), 24);
+        assert_eq!(classes.len(), 4);
+        let parallel = wiring_class_key(&symmetries, &expected, 7);
+        assert!(classes.contains(&parallel));
+        let ordinary = crate::search::find_optimal(target, 4).unwrap();
+        assert_ne!(
+            wiring_class_key(&symmetries, &ordinary.gates, ordinary.output),
+            parallel
+        );
+    }
+
+    #[test]
+    fn input_symmetries_preserve_noninterchangeable_pins() {
+        let aoi21 = TruthTable::from_fn(3, |row| row & 3 != 3 && row & 4 == 0);
+        assert_eq!(aoi21.input_symmetries(), [vec![0, 1, 2], vec![1, 0, 2]]);
     }
 
     #[test]

@@ -25,7 +25,7 @@ Run `cargo test` to simulate every catalog entry over all input assignments.
 
 [Logic Atlas](https://lkurcak.github.io/logic/) plots the known primitive gate-count/depth frontier. Select a point to inspect its circuit, switch between component calls and primitive gates, or toggle the inputs to simulate it. In the Components view, select a reusable block to open its catalog entry. The diamond marks the fewest-calls result from a separate search without a gate or depth cap.
 
-Certified frontier points offer a **Tied wirings** picker when multiple primitive circuits achieve the same gate count and depth. Alternatives preserve the named input pins. Swapping the two pins of a NAND or NOR, reordering independent gates, and spelling NOT as a tied-input NAND or NOR all count as the same wiring. The picker marks partial results if enumeration reaches its work limit.
+Certified frontier points offer a **Distinct wirings** picker when multiple primitive circuits achieve the same gate count and depth. The picker groups wirings that differ only by a permutation of inputs that preserves the target truth table. Swapping the two pins of a NAND or NOR, reordering independent gates, and spelling NOT as a tied-input NAND or NOR also count as the same wiring. The picker marks partial results if enumeration reaches its work limit.
 
 Complete frontier labels indicate that every shallower depth was resolved. The exporter searches at most eight primitive gates and 15 million candidate gates per depth for smaller-depth points. Entries supplied as constructions have partial coverage. The fewest-calls search reports whether it proved its result with the catalog's fixed blocks, within its 500,000-assignment work limit.
 
