@@ -1,6 +1,10 @@
 use std::{collections::HashSet, fmt};
 
-#[derive(Clone, Copy)]
+pub mod small;
+
+type Wiring = (Vec<Gate>, Vec<usize>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct TruthTable {
     input_count: usize,
     bits: u64,

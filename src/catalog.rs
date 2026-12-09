@@ -1,9 +1,10 @@
 pub mod reuse;
 pub mod site;
 
-use crate::search::{Gate, Kind, TruthTable, find_optimal};
+use crate::search::{Gate, Kind, TruthTable, find_optimal, small};
 
 type Outputs = Vec<(&'static str, usize)>;
+type Construction = fn(&mut Builder) -> Outputs;
 
 pub struct Component {
     pub name: String,
@@ -17,9 +18,14 @@ enum Recipe {
         truth: fn(usize, usize) -> bool,
         limit: usize,
     },
-    Constructed(fn(&mut Builder) -> Outputs),
+    SmallExact {
+        build: Construction,
+        faster: Option<Construction>,
+    },
+    Constructed(Construction),
 }
 
+#[derive(Clone)]
 pub struct Netlist {
     pub gates: Vec<Gate>,
     pub outputs: Outputs,
@@ -58,30 +64,84 @@ impl Component {
                     optimal: true,
                 }
             }
-            Recipe::Constructed(build) => {
-                let mut builder = Builder {
-                    gates: Vec::new(),
-                    depths: vec![0; input_count],
-                };
-                let outputs = build(&mut builder);
-                let depth = outputs
-                    .iter()
-                    .map(|&(_, wire)| builder.depths[wire])
-                    .max()
-                    .unwrap();
-                Netlist {
-                    gates: builder.gates,
-                    outputs,
-                    depth,
-                    optimal: false,
+            Recipe::SmallExact { build, .. } => {
+                let mut best = self.construct(build);
+                let targets = best.truth_tables(input_count);
+                while let Some(bound) = best.gates.len().checked_sub(1) {
+                    let Some((gates, outputs)) = small::find(&targets, bound, bound) else {
+                        break;
+                    };
+                    best = best.with_wiring(input_count, gates, outputs);
                 }
+                while let Some(depth) = best.depth.checked_sub(1) {
+                    let Some((gates, outputs)) = small::find(&targets, best.gates.len(), depth)
+                    else {
+                        break;
+                    };
+                    best = best.with_wiring(input_count, gates, outputs);
+                }
+                best.optimal = true;
+                best
             }
+            Recipe::Constructed(build) => self.construct(build),
+        }
+    }
+
+    fn construct(&self, build: Construction) -> Netlist {
+        let mut builder = Builder {
+            gates: Vec::new(),
+            depths: vec![0; self.inputs.len()],
+        };
+        let outputs = build(&mut builder);
+        let depth = outputs
+            .iter()
+            .map(|&(_, wire)| builder.depths[wire])
+            .max()
+            .unwrap();
+        Netlist {
+            gates: builder.gates,
+            outputs,
+            depth,
+            optimal: false,
+        }
+    }
+}
+
+impl Netlist {
+    fn truth_tables(&self, input_count: usize) -> Vec<TruthTable> {
+        let rows: Vec<_> = (0..1 << input_count)
+            .map(|row| simulate(&self.gates, input_count, row))
+            .collect();
+        self.outputs
+            .iter()
+            .map(|&(_, wire)| TruthTable::from_fn(input_count, |row| rows[row][wire]))
+            .collect()
+    }
+
+    fn with_wiring(&self, input_count: usize, gates: Vec<Gate>, wires: Vec<usize>) -> Self {
+        let mut depths = vec![0; input_count];
+        for gate in &gates {
+            let right_depth = gate.right.map_or(0, |wire| depths[wire]);
+            depths.push(depths[gate.left].max(right_depth) + 1);
+        }
+        let depth = wires.iter().map(|&wire| depths[wire]).max().unwrap_or(0);
+        let outputs = self
+            .outputs
+            .iter()
+            .zip(wires)
+            .map(|(&(name, _), wire)| (name, wire))
+            .collect();
+        Self {
+            gates,
+            outputs,
+            depth,
+            optimal: true,
         }
     }
 }
 
 pub fn components() -> Vec<Component> {
-    use Recipe::{Constructed, Exact};
+    use Recipe::{Constructed, Exact, SmallExact};
     let mut catalog = Vec::new();
     let mut add = |name: &str, inputs: &'static [&'static str], description, recipe| {
         catalog.push(Component {
@@ -228,7 +288,19 @@ pub fn components() -> Vec<Component> {
         "DECODER2",
         &["A0", "A1"],
         "2-to-4 active-high decoder",
-        Constructed(decoder2),
+        SmallExact {
+            build: decoder2,
+            faster: None,
+        },
+    );
+    add(
+        "DECODER2-EN",
+        &["A0", "A1", "E"],
+        "2-to-4 active-high decoder with active-high enable",
+        SmallExact {
+            build: |b| decoder2_enabled(b, false),
+            faster: Some(|b| decoder2_enabled(b, true)),
+        },
     );
     add(
         "ENCODER4",
@@ -348,13 +420,28 @@ fn demux2(b: &mut Builder) -> Outputs {
 }
 
 fn decoder2(b: &mut Builder) -> Outputs {
-    let not_a0 = b.not(0);
-    let not_a1 = b.not(1);
+    let neither = b.nor(0, 1);
+    let not_both = b.nand(0, 1);
     vec![
-        ("Y0", b.nor(0, 1)),
-        ("Y1", b.nor(not_a0, 1)),
-        ("Y2", b.nor(0, not_a1)),
-        ("Y3", b.nor(not_a0, not_a1)),
+        ("Y0", neither),
+        ("Y1", b.nor(1, neither)),
+        ("Y2", b.nor(0, neither)),
+        ("Y3", b.nor(neither, not_both)),
+    ]
+}
+
+fn decoder2_enabled(b: &mut Builder, shallow: bool) -> Outputs {
+    let block_high = b.nand(1, 2);
+    let block_low = b.nand(2, block_high);
+    let y0 = b.nor(0, block_low);
+    let y2 = b.nor(0, block_high);
+    let y1_source = if shallow { b.nor(0, 1) } else { y0 };
+    let y1 = b.nor(block_low, y1_source);
+    vec![
+        ("Y0", y0),
+        ("Y1", y1),
+        ("Y2", y2),
+        ("Y3", b.nor(block_high, y2)),
     ]
 }
 
@@ -391,7 +478,6 @@ fn full_adder(b: &mut Builder) -> Outputs {
     vec![("SUM", sum), ("COUT", carry)]
 }
 
-#[cfg(test)]
 fn simulate(gates: &[Gate], input_count: usize, row: usize) -> Vec<bool> {
     let mut wires: Vec<_> = (0..input_count).map(|bit| row & (1 << bit) != 0).collect();
     for gate in gates {
@@ -443,6 +529,12 @@ mod tests {
                         ("Y1", row == 1),
                         ("Y2", row == 2),
                         ("Y3", row == 3),
+                    ],
+                    "DECODER2-EN" => vec![
+                        ("Y0", row == 4),
+                        ("Y1", row == 5),
+                        ("Y2", row == 6),
+                        ("Y3", row == 7),
                     ],
                     "ENCODER4" => {
                         let index = active_input.unwrap_or(0);

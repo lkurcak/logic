@@ -4,7 +4,7 @@ use super::{
     Component, Netlist, Recipe, components,
     reuse::{Description, ReuseCatalog},
 };
-use crate::search::{TruthTable, find_bounded, find_ties, wiring_class_key};
+use crate::search::{TruthTable, find_bounded, find_ties, small, wiring_class_key};
 
 const GATE_LIMIT: usize = 8;
 const WORK_LIMIT: usize = 15_000_000;
@@ -93,6 +93,16 @@ fn point_variant(
 }
 
 fn frontier(component: &Component, baseline: &Netlist) -> (Vec<Netlist>, bool) {
+    if let Recipe::SmallExact { faster, .. } = component.recipe {
+        return (
+            small_frontier(
+                component,
+                baseline,
+                faster.map(|build| component.construct(build)),
+            ),
+            true,
+        );
+    }
     let mut points = vec![Netlist {
         gates: baseline.gates.clone(),
         outputs: baseline.outputs.clone(),
@@ -124,6 +134,44 @@ fn frontier(component: &Component, baseline: &Netlist) -> (Vec<Netlist>, bool) {
         complete &= finished;
     }
     (points, complete)
+}
+
+fn small_frontier(
+    component: &Component,
+    baseline: &Netlist,
+    faster: Option<Netlist>,
+) -> Vec<Netlist> {
+    let input_count = component.inputs.len();
+    let targets = baseline.truth_tables(input_count);
+    if let Some(point) = &faster {
+        assert!(point.truth_tables(input_count) == targets);
+    }
+    let mut points = vec![baseline.clone()];
+    let mut depth = baseline.depth;
+    let mut min_gates = baseline.gates.len() + 1;
+    while let Some(bound) = depth.checked_sub(1) {
+        let preferred = faster.as_ref().filter(|point| point.depth <= bound);
+        // Separate formulas for all outputs can fit in this many gates.
+        let cap = preferred.map_or(targets.len() * ((1 << bound) - 1), |point| {
+            point.gates.len()
+        });
+        let Some((gates, outputs)) =
+            (min_gates..=cap).find_map(|size| small::find(&targets, size, bound))
+        else {
+            break;
+        };
+        let mut point = baseline.with_wiring(input_count, gates, outputs);
+        if let Some(preferred) = preferred
+            && (preferred.gates.len(), preferred.depth) == (point.gates.len(), point.depth)
+        {
+            point = preferred.clone();
+            point.optimal = true;
+        }
+        depth = point.depth;
+        min_gates = point.gates.len() + 1;
+        points.push(point);
+    }
+    points
 }
 
 fn variant(
@@ -279,5 +327,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(4, 4, true), (5, 3, true)]
         );
+    }
+
+    #[test]
+    fn decoders_have_complete_certified_frontiers() {
+        let components = components();
+        for (name, expected) in [
+            ("DECODER2", &[(5, 2)][..]),
+            ("DECODER2-EN", &[(6, 4), (7, 3)][..]),
+        ] {
+            let decoder = components
+                .iter()
+                .find(|component| component.name == name)
+                .unwrap();
+            let (points, complete) = frontier(decoder, &decoder.build());
+            assert!(complete);
+            assert!(points.iter().all(|point| point.optimal));
+            assert_eq!(
+                points
+                    .iter()
+                    .map(|point| (point.gates.len(), point.depth))
+                    .collect::<Vec<_>>(),
+                expected,
+            );
+        }
     }
 }
