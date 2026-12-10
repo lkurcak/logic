@@ -12,9 +12,11 @@ pub struct TruthTable {
 }
 
 impl TruthTable {
+    pub const MAX_INPUTS: usize = 6;
+
     /// Each row is an assignment, with input A in its lowest bit.
     pub fn from_fn(input_count: usize, f: impl Fn(usize) -> bool) -> Self {
-        assert!((1..=6).contains(&input_count));
+        assert!((1..=Self::MAX_INPUTS).contains(&input_count));
         let rows = 1 << input_count;
         let mut bits = 0;
         for row in 0..rows {

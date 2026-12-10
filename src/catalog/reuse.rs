@@ -1,5 +1,5 @@
 use super::{Component, Netlist};
-use crate::search::{Gate, Kind, permutations};
+use crate::search::{Gate, Kind, TruthTable, permutations};
 
 pub struct ReuseCatalog<'a> {
     blocks: Vec<Block<'a>>,
@@ -21,6 +21,7 @@ impl<'a> ReuseCatalog<'a> {
     pub fn new(components: &'a [Component]) -> Self {
         let mut blocks: Vec<_> = components
             .iter()
+            .filter(|component| component.inputs.len() <= TruthTable::MAX_INPUTS)
             .filter_map(|component| {
                 let circuit = component.build();
                 (!circuit.gates.is_empty()).then_some(Block { component, circuit })
@@ -36,7 +37,10 @@ impl<'a> ReuseCatalog<'a> {
         self.blocks
             .iter()
             .find(|block| block.component.name == target.name)
-            .map_or(0, |block| block.circuit.gates.len())
+            .map_or_else(
+                || target.build().gates.len(),
+                |block| block.circuit.gates.len(),
+            )
     }
 
     fn building_blocks(&self, target: &Component) -> impl Iterator<Item = &Block<'_>> {
@@ -418,6 +422,9 @@ impl ReuseCatalog<'_> {
     ) -> Description<'a> {
         let input_count = target.inputs.len();
         description.minimum_calls = false;
+        if input_count > TruthTable::MAX_INPUTS {
+            return description;
+        }
         let rows = 1 << input_count;
         let mask = u64::MAX >> (64 - rows);
         let inputs: Vec<_> = (0..input_count)

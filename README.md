@@ -6,6 +6,7 @@ Look up combinational circuits built from two-input NAND and NOR gates and one-i
 cargo run --release -- list
 cargo run --release -- OR5 MUX2 FULL-ADDER
 cargo run --release -- --reuse OR5 NAND5
+cargo run --release -- CLA1 CLA2 CLA3 CLA4
 cargo run --release -- all
 ```
 
@@ -13,11 +14,22 @@ Lookups are case-insensitive. Binary gates use bare names such as `OR` and `XOR`
 
 Each entry shows the input pins, gate connections, output pins, gate count, and maximum input-to-output depth. An **optimal** entry minimizes gate count first, then depth, as established by exhaustive search. A **construction** entry provides working wiring with unverified optimality. Multi-output entries report the total gate count across all outputs, counting shared gates once.
 
+`CLA1` through `CLA4` compute carries for two unsigned operands and an active-high `CIN`. Bit 0 is the least significant bit. `Ck` is the carry out of the lowest `k` bits, so `Cn` is the final carry for width `n`. `CLA1.C1` matches `FULL-ADDER.COUT` for the same operand bits and carry-in.
+
+| Component | Inputs | Outputs | Gates | Depth |
+| --- | --- | --- | ---: | ---: |
+| `CLA1` | `CIN`, `A0`, `B0` | `C1` | 5 | 4 |
+| `CLA2` | `CIN`, `A0`, `B0`, `A1`, `B1` | `C1`, `C2` | 13 | 4 |
+| `CLA3` | `CIN`, `A0`, `B0`, `A1`, `B1`, `A2`, `B2` | `C1`, `C2`, `C3` | 22 | 6 |
+| `CLA4` | `CIN`, `A0`, `B0`, `A1`, `B1`, `A2`, `B2`, `A3`, `B3` | `C1`, `C2`, `C3`, `C4` | 35 | 6 |
+
+Each bit generates a carry when `Ai AND Bi` is high and can propagate a carry when `Ai OR Bi` is high. The generate and propagate signals for the lowest `k` bits give `Ck = G OR (P AND CIN)`. In the listed constructions, `CIN` reaches every carry through two gates. The catalog certifies the `CLA1` frontier. `CLA2` reaches the minimum depth of four required by `C1`. The optimal gate counts for `CLA2` through `CLA4` remain open.
+
 With `--reuse`, the catalog minimizes the number of component calls, counting primitive gates as calls too. It tries equivalent wirings in increasing call count, reusing signals across calls where helpful. The expanded circuit must match all outputs and stay within the catalog entry's primitive gate count and depth. The entry under lookup is excluded from reuse to avoid a call to itself.
 
 Within a family, a reusable block must have fewer inputs and cost at most as many primitive gates as the target. Across families, the block must use strictly fewer primitive gates and may have more inputs. The exporter finds primitive implementations first, then searches for reusable descriptions in increasing gate count and arity. Every dependency descends in this order or ends at NAND2, NOR2, or NOT. Given the same call count, the search prefers fewer expanded gates, then lower depth.
 
-**Minimum** means every smaller call count was ruled out using the catalog's fixed block implementations. **Best found** means the search reached its limit of 500,000 pin assignments before proving a minimum. Each call uses logically distinct signals for its input pins, so padding a gate with repeated arguments never counts as reuse. A signal can feed any number of separate calls. Look up a block without `--reuse` to see its primitive implementation.
+**Minimum** means every smaller call count was ruled out using the catalog's fixed block implementations. **Best found** reports the result when the search reaches its limit of 500,000 pin assignments or an entry has more than six inputs. For those wider entries, reuse groups matching portions of the construction into existing blocks. Each call uses logically distinct signals for its input pins, so padding a gate with repeated arguments never counts as reuse. A signal can feed any number of separate calls. Look up a block without `--reuse` to see its primitive implementation.
 
 Run `cargo test` to simulate every catalog entry over all input assignments.
 

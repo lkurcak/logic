@@ -326,6 +326,31 @@ pub fn components() -> Vec<Component> {
         "One-bit sum and carry with carry-in",
         Constructed(full_adder),
     );
+    let carry_inputs = &["CIN", "A0", "B0", "A1", "B1", "A2", "B2", "A3", "B3"];
+    for (index, build) in [
+        carry_lookahead::<1> as Construction,
+        carry_lookahead::<2>,
+        carry_lookahead::<3>,
+        carry_lookahead::<4>,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let width = index + 1;
+        add(
+            &format!("CLA{width}"),
+            &carry_inputs[..2 * width + 1],
+            "Carry lookahead with carry-in and a carry output for each bit",
+            if width == 1 {
+                SmallExact {
+                    build,
+                    faster: None,
+                }
+            } else {
+                Constructed(build)
+            },
+        );
+    }
     catalog
 }
 
@@ -478,6 +503,74 @@ fn full_adder(b: &mut Builder) -> Outputs {
     vec![("SUM", sum), ("COUT", carry)]
 }
 
+#[derive(Clone, Copy)]
+struct CarryGroup {
+    not_generate: usize,
+    not_propagate: usize,
+}
+
+impl CarryGroup {
+    fn bit(b: &mut Builder, a_wire: usize, b_wire: usize) -> Self {
+        Self {
+            not_generate: b.nand(a_wire, b_wire),
+            not_propagate: b.nor(a_wire, b_wire),
+        }
+    }
+}
+
+// For adjoining groups, G = Ghigh OR (Phigh AND Glow) and P = Phigh AND Plow.
+fn combine_carry_groups(b: &mut Builder, low: CarryGroup, high: CarryGroup) -> (usize, usize) {
+    let high_generate = b.not(high.not_generate);
+    let propagated = b.nor(high.not_propagate, low.not_generate);
+    let not_generate = b.nor(high_generate, propagated);
+    let propagate = b.nor(high.not_propagate, low.not_propagate);
+    (not_generate, propagate)
+}
+
+fn carry_lookahead<const WIDTH: usize>(b: &mut Builder) -> Outputs {
+    // Every output uses CIN directly with its group signals: C = G OR (P AND CIN).
+    let cin = 0;
+    let carry_out = |b: &mut Builder, not_generate, propagate| {
+        let not_propagated_cin = b.nand(propagate, cin);
+        b.nand(not_generate, not_propagated_cin)
+    };
+
+    let bit0 = CarryGroup::bit(b, 1, 2);
+    let propagate0 = b.not(bit0.not_propagate);
+    let mut outputs = vec![("C1", carry_out(b, bit0.not_generate, propagate0))];
+    if WIDTH == 1 {
+        return outputs;
+    }
+
+    let bit1 = CarryGroup::bit(b, 3, 4);
+    let (not_generate01, propagate01) = combine_carry_groups(b, bit0, bit1);
+    outputs.push(("C2", carry_out(b, not_generate01, propagate01)));
+    if WIDTH == 2 {
+        return outputs;
+    }
+
+    let low_pair = CarryGroup {
+        not_generate: not_generate01,
+        not_propagate: b.not(propagate01),
+    };
+    let bit2 = CarryGroup::bit(b, 5, 6);
+    let (not_generate012, propagate012) = combine_carry_groups(b, low_pair, bit2);
+    outputs.push(("C3", carry_out(b, not_generate012, propagate012)));
+    if WIDTH == 3 {
+        return outputs;
+    }
+
+    let bit3 = CarryGroup::bit(b, 7, 8);
+    let (not_generate23, propagate23) = combine_carry_groups(b, bit2, bit3);
+    let high_pair = CarryGroup {
+        not_generate: not_generate23,
+        not_propagate: b.not(propagate23),
+    };
+    let (not_generate, propagate) = combine_carry_groups(b, low_pair, high_pair);
+    outputs.push(("C4", carry_out(b, not_generate, propagate)));
+    outputs
+}
+
 fn simulate(gates: &[Gate], input_count: usize, row: usize) -> Vec<bool> {
     let mut wires: Vec<_> = (0..input_count).map(|bit| row & (1 << bit) != 0).collect();
     for gate in gates {
@@ -547,6 +640,24 @@ mod tests {
                     "CMP1" => vec![("LT", !a && b), ("EQ", a == b), ("GT", a && !b)],
                     "HALF-ADDER" | "FULL-ADDER" => {
                         vec![("SUM", ones & 1 != 0), ("COUT", ones >= 2)]
+                    }
+                    "CLA1" | "CLA2" | "CLA3" | "CLA4" => {
+                        let width = (input_count - 1) / 2;
+                        let operand = |first_pin| {
+                            (0..width)
+                                .map(|bit| ((row >> (first_pin + 2 * bit)) & 1) << bit)
+                                .sum::<usize>()
+                        };
+                        let (a, b) = (operand(1), operand(2));
+                        ["C1", "C2", "C3", "C4"][..width]
+                            .iter()
+                            .enumerate()
+                            .map(|(bit, &name)| {
+                                let limit = 1 << (bit + 1);
+                                let mask = limit - 1;
+                                (name, (a & mask) + (b & mask) + (row & 1) >= limit)
+                            })
+                            .collect()
                     }
                     name => vec![(
                         "Y",

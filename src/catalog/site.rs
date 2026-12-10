@@ -21,7 +21,12 @@ pub fn export() -> String {
         let mut options = Vec::new();
         let mut fewest = reuse.describe(component, &baseline);
         for point in points {
-            let display = reuse.describe(component, &point);
+            // Keep the carry-in paths of the lookahead construction in the frontier view.
+            let display = if component.name.starts_with("CLA") {
+                reuse.group(component, &point)
+            } else {
+                reuse.describe(component, &point)
+            };
             if display.rank() < fewest.rank() {
                 fewest = display.clone();
             }
