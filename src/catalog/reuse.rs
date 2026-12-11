@@ -423,6 +423,12 @@ impl ReuseCatalog<'_> {
         let input_count = target.inputs.len();
         description.minimum_calls = false;
         if input_count > TruthTable::MAX_INPUTS {
+            if target.family_name() == "CLA"
+                && let Some(split) = self.two_stage_carry(target, circuit, gate_limit, depth_limit)
+                && split.rank() <= description.rank()
+            {
+                return split;
+            }
             return description;
         }
         let rows = 1 << input_count;
@@ -473,6 +479,89 @@ impl ReuseCatalog<'_> {
         }
         description.minimum_calls = true;
         search.prefer_simpler(description)
+    }
+
+    fn two_stage_carry<'a>(
+        &'a self,
+        target: &Component,
+        circuit: &Netlist,
+        gate_limit: usize,
+        depth_limit: usize,
+    ) -> Option<Description<'a>> {
+        let inputs = target.inputs.len();
+        let width = circuit.outputs.len();
+        let blocks: Vec<_> = self
+            .building_blocks(target)
+            .filter(|block| block.component.family_name() == "CLA")
+            .collect();
+        // The last carry depends on every primary input.
+        let minimum_calls = self
+            .building_blocks(target)
+            .all(|block| block.component.inputs.len() < inputs);
+        let primary = Signal { truth: 0, depth: 0 };
+        let mut best: Option<Description<'a>> = None;
+        // Pass the last carry of the low block into the first pin of the high block.
+        for &low in &blocks {
+            let low_width = low.circuit.outputs.len();
+            let low_inputs = low.component.inputs.len();
+            let low_wires = evaluate(&low.circuit, &vec![primary; low_inputs], 0);
+            let carry_signal = low_wires[low.circuit.outputs[low_width - 1].1];
+            for &high in &blocks {
+                let high_width = high.circuit.outputs.len();
+                let gates = low.circuit.gates.len() + high.circuit.gates.len();
+                if low_width + high_width != width || gates > gate_limit {
+                    continue;
+                }
+                let mut high_inputs = vec![primary; high.component.inputs.len()];
+                high_inputs[0] = carry_signal;
+                let high_wires = evaluate(&high.circuit, &high_inputs, 0);
+                let depth = low
+                    .circuit
+                    .outputs
+                    .iter()
+                    .map(|&(_, wire)| low_wires[wire].depth)
+                    .chain(
+                        high.circuit
+                            .outputs
+                            .iter()
+                            .map(|&(_, wire)| high_wires[wire].depth),
+                    )
+                    .max()
+                    .unwrap();
+                if depth > depth_limit
+                    || best
+                        .as_ref()
+                        .is_some_and(|best| (2, gates, depth) >= best.rank())
+                {
+                    continue;
+                }
+                let carry = inputs + low_width - 1;
+                best = Some(Description {
+                    calls: vec![
+                        Call {
+                            name: low.component.call_name(),
+                            inputs: (0..low_inputs).collect(),
+                            outputs: (inputs..=carry).collect(),
+                        },
+                        Call {
+                            name: high.component.call_name(),
+                            inputs: std::iter::once(carry).chain(low_inputs..inputs).collect(),
+                            outputs: (carry + 1..inputs + width).collect(),
+                        },
+                    ],
+                    outputs: circuit
+                        .outputs
+                        .iter()
+                        .zip(inputs..)
+                        .map(|(&(name, _), wire)| (name, wire))
+                        .collect(),
+                    gates,
+                    depth,
+                    minimum_calls,
+                });
+            }
+        }
+        best
     }
 
     pub fn expand(&self, input_count: usize, description: &Description<'_>) -> Netlist {

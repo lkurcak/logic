@@ -40,6 +40,11 @@ test("carry lookahead computes every carry for both values of CIN", () => {
     const baseline = component.implementation ?? component.points[0];
     assert.deepEqual([baseline.gates, baseline.depth], known[width - 1]);
     assert.equal(component.complete, width === 1);
+    if (width >= 3) {
+      const { calls, callsMinimum, gates, depth, blocks } = component.fewest;
+      assert.deepEqual([calls, callsMinimum, gates, depth], [2, true, width === 3 ? 18 : 26, 6]);
+      assert.deepEqual(blocks.nodes.map((node) => node.name), ["CLA2", width === 3 ? "CLA1" : "CLA2"]);
+    }
 
     const launch = 100;
     const lateCarry = component.inputs.map((pin) => ({ value: false, depth: pin === "CIN" ? launch : 0 }));
@@ -65,6 +70,8 @@ test("carry lookahead computes every carry for both values of CIN", () => {
             const blocks = evaluate(variant.blocks, inputs);
             assert.deepEqual(primitive.outputs.map(([name, signal]) => [name, signal.value]), expected, message);
             assert.deepEqual(blocks, primitive, message);
+            assert.equal(primitive.gateCount, variant.gates, message);
+            assert.equal(Math.max(...primitive.outputs.map(([, signal]) => signal.depth)), variant.depth, message);
           }
         }
       }

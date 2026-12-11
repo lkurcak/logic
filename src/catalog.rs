@@ -37,7 +37,7 @@ impl Component {
     pub fn family_name(&self) -> &str {
         let family = self.name.trim_end_matches(|c: char| c.is_ascii_digit());
         match family {
-            "AND" | "NAND" | "OR" | "NOR" | "XOR" | "XNOR" => family,
+            "AND" | "NAND" | "OR" | "NOR" | "XOR" | "XNOR" | "CLA" => family,
             _ => &self.name,
         }
     }
