@@ -16,35 +16,125 @@ pub fn export() -> String {
     ranked.sort_by_key(|(_, component)| (reuse.primitive_cost(component), component.inputs.len()));
     let mut entries = vec![String::new(); components.len()];
     for (index, component) in ranked {
-        let baseline = component.build();
-        let (points, complete) = frontier(component, &baseline);
-        let mut options = Vec::new();
-        let mut fewest = reuse.describe(component, &baseline);
-        for point in points {
-            // Keep the carry-in paths of the lookahead construction in the frontier view.
-            let display = if component.name.starts_with("CLA") {
-                reuse.group(component, &point)
-            } else {
-                reuse.describe(component, &point)
-            };
-            if display.rank() < fewest.rank() {
-                fewest = display.clone();
-            }
-            options.push(point_variant(&reuse, component, &point, &display));
-        }
-        let fewest = reuse.fewest_calls(component, &baseline, fewest);
-        let expanded = reuse.expand(component.inputs.len(), &fewest);
+        let plot = plot(&reuse, component);
         entries[index] = format!(
-            "{{\"name\":{},\"label\":{},\"description\":{},\"inputs\":{},\"complete\":{complete},\"points\":{},\"fewest\":{}}}",
+            "{{\"name\":{},\"label\":{},\"description\":{},\"inputs\":{},\"complete\":{},\"points\":{},\"kept\":{},\"fewest\":{}}}",
             quote(&component.name),
             quote(component.call_name()),
             quote(component.description),
             array(component.inputs.iter().map(|input| quote(input))),
-            array(options),
-            variant(&reuse, component.inputs.len(), &expanded, &fewest),
+            plot.complete,
+            array(
+                plot.points
+                    .iter()
+                    .map(|point| plotted(&reuse, component, point, None))
+            ),
+            array(plot.kept.iter().map(|point| plotted(
+                &reuse,
+                component,
+                point,
+                component.purpose
+            ))),
+            variant(
+                &reuse,
+                component.inputs.len(),
+                &plot.fewest.circuit,
+                &plot.fewest.display
+            ),
         );
     }
     array(entries)
+}
+
+/// What Logic Atlas plots for an entry.
+struct Plot<'a> {
+    /// The known frontier, fewest gates first.
+    points: Vec<Plotted<'a>>,
+    /// Points the fewest-calls circuit beats, which stay on the plot off the frontier.
+    kept: Vec<Plotted<'a>>,
+    /// The circuit with the fewest component calls, whatever its gates and depth.
+    fewest: Plotted<'a>,
+    /// Whether every shallower depth than the catalog circuit's was resolved.
+    complete: bool,
+}
+
+struct Plotted<'a> {
+    circuit: Netlist,
+    display: Description<'a>,
+    /// The catalog circuit, which a call to this entry expands into.
+    block: bool,
+}
+
+impl Plotted<'_> {
+    fn beats(&self, other: &Self) -> bool {
+        self.display.gates <= other.display.gates && self.display.depth <= other.display.depth
+    }
+}
+
+fn plot<'a>(reuse: &'a ReuseCatalog<'_>, component: &Component) -> Plot<'a> {
+    let baseline = component.build();
+    let (circuits, complete) = frontier(component, &baseline);
+    let mut fewest = reuse.describe(component, &baseline);
+    let mut points = Vec::new();
+    for (index, circuit) in circuits.into_iter().enumerate() {
+        // Keep the carry-in paths of the lookahead construction in the frontier view.
+        let display = if component.name.starts_with("CLA") {
+            reuse.group(component, &circuit)
+        } else {
+            reuse.describe(component, &circuit)
+        };
+        if display.rank() < fewest.rank() {
+            fewest = display.clone();
+        }
+        // `frontier` puts the catalog circuit first.
+        points.push(Plotted {
+            circuit,
+            display,
+            block: index == 0,
+        });
+    }
+    let display = reuse.fewest_calls(component, &baseline, fewest);
+    let fewest = Plotted {
+        circuit: reuse.expand(component.inputs.len(), &display),
+        display,
+        block: false,
+    };
+
+    // The fewest-calls circuit joins the frontier unless a point there beats it.
+    let mut kept = Vec::new();
+    if !points.iter().any(|point| point.beats(&fewest)) {
+        (kept, points) = points.into_iter().partition(|point| fewest.beats(point));
+        points.push(Plotted {
+            circuit: fewest.circuit.clone(),
+            display: fewest.display.clone(),
+            block: false,
+        });
+        points.sort_by_key(|point| point.display.gates);
+    }
+    Plot {
+        points,
+        kept,
+        fewest,
+        complete,
+    }
+}
+
+fn plotted(
+    reuse: &ReuseCatalog<'_>,
+    component: &Component,
+    point: &Plotted<'_>,
+    purpose: Option<&str>,
+) -> String {
+    let mut entry = point_variant(reuse, component, &point.circuit, &point.display);
+    entry.pop();
+    if point.block {
+        entry.push_str(",\"block\":true");
+    }
+    if let Some(purpose) = purpose {
+        write!(entry, ",\"purpose\":{}", quote(purpose)).unwrap();
+    }
+    entry.push('}');
+    entry
 }
 
 fn point_variant(
@@ -332,6 +422,51 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(4, 4, true), (5, 3, true)]
         );
+    }
+
+    #[test]
+    fn fewest_calls_join_the_frontier_unless_beaten() {
+        let components = components();
+        let reuse = ReuseCatalog::new(&components);
+        let carry_in = Some("Carry-in through two gates");
+        for (name, points, kept) in [
+            ("MAJ3", &[(5, 4)][..], &[][..]),
+            ("DEMUX2", &[(3, 3), (4, 2)], &[]),
+            ("CLA2", &[(10, 7), (13, 4)], &[]),
+            ("CLA3", &[(18, 6)], &[(22, 6)]),
+            ("CLA4", &[(26, 6)], &[(35, 6)]),
+        ] {
+            let component = components.iter().find(|c| c.name == name).unwrap();
+            let plot = plot(&reuse, component);
+            let coordinates = |points: &[Plotted<'_>]| {
+                points
+                    .iter()
+                    .map(|point| (point.display.gates, point.display.depth))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(coordinates(&plot.points), points, "{name}");
+            assert_eq!(coordinates(&plot.kept), kept, "{name}");
+            assert_eq!(
+                component.purpose,
+                carry_in.filter(|_| name.starts_with("CLA"))
+            );
+
+            // Calls to the entry still expand into its catalog circuit.
+            let catalog = component.build();
+            let blocks: Vec<_> = plot
+                .points
+                .iter()
+                .chain(&plot.kept)
+                .filter(|p| p.block)
+                .collect();
+            assert_eq!(blocks.len(), 1, "{name}");
+            let block = &blocks[0].circuit;
+            assert_eq!(
+                (block.gates.len(), block.depth, &block.outputs),
+                (catalog.gates.len(), catalog.depth, &catalog.outputs),
+                "{name}"
+            );
+        }
     }
 
     #[test]

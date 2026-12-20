@@ -9,7 +9,7 @@ const overlaps = (aStart, aEnd, bStart, bEnd) => Math.max(aStart, bStart) < Math
 
 test("wires stay outside gate interiors in every exported view", () => {
   for (const component of catalog) {
-    const points = component.points.flatMap((point) => [point, ...(point.alternatives ?? [])]);
+    const points = [...component.points, ...component.kept].flatMap((point) => [point, ...(point.alternatives ?? [])]);
     for (const variant of [...points, component.fewest]) {
       for (const graph of [variant.primitive, variant.blocks]) {
         const { edges, nodes } = layoutCircuit(graph, component.inputs);

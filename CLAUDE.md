@@ -33,3 +33,10 @@ default branch, so it has to be true there.
 - On "go", read `BACKLOG.md` and continue with the first item under Now that you can do:
   not the owner's, and not one still waiting for its date. Tell the owner which of theirs
   are waiting.
+
+## Decisions
+
+- Logic Atlas plots what's known (2026-12-20). An entry's fewest-calls circuit joins its frontier
+  wherever nothing there beats it. A construction it beats stays on the plot as a marker of its
+  own, off the frontier line, named for what it's for: the carry lookaheads' is "Carry-in through
+  two gates". The constructions stay in the command line and the README.

@@ -10,6 +10,9 @@ pub struct Component {
     pub name: String,
     pub inputs: &'static [&'static str],
     pub description: &'static str,
+    /// What the catalog circuit is for beyond its gate count and depth. Logic Atlas keeps
+    /// it on the plot by this name when a circuit with fewer gates beats it.
+    pub purpose: Option<&'static str>,
     recipe: Recipe,
 }
 
@@ -148,6 +151,7 @@ pub fn components() -> Vec<Component> {
             name: name.into(),
             inputs,
             description,
+            purpose: None,
             recipe,
         });
     };
@@ -337,11 +341,13 @@ pub fn components() -> Vec<Component> {
     .enumerate()
     {
         let width = index + 1;
-        add(
-            &format!("CLA{width}"),
-            &carry_inputs[..2 * width + 1],
-            "Carry lookahead with carry-in and a carry output for each bit",
-            if width == 1 {
+        catalog.push(Component {
+            name: format!("CLA{width}"),
+            inputs: &carry_inputs[..2 * width + 1],
+            description: "Carry lookahead with carry-in and a carry output for each bit",
+            // `carry_lookahead` takes CIN to every carry through two gates.
+            purpose: Some("Carry-in through two gates"),
+            recipe: if width == 1 {
                 SmallExact {
                     build,
                     faster: None,
@@ -349,7 +355,7 @@ pub fn components() -> Vec<Component> {
             } else {
                 Constructed(build)
             },
-        );
+        });
     }
     catalog
 }
