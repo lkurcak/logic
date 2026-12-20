@@ -19,9 +19,20 @@ function svg(tag, attributes = {}, text = null) {
   return element;
 }
 
+// The frontier, then the points the fewest-calls circuit beats, then that circuit.
+function variants() {
+  const { points, kept, fewest } = select.component;
+  return [...points, ...kept, fewest];
+}
+
+function role(index) {
+  const { points, kept } = select.component;
+  if (index < points.length) return "frontier";
+  return index < points.length + kept.length ? "kept" : "fewest";
+}
+
 function currentPoint() {
-  const { points, fewest } = select.component;
-  return select.option === points.length ? fewest : points[select.option];
+  return variants()[select.option];
 }
 
 function current() {
@@ -37,6 +48,11 @@ function calledComponent(name, arity) {
   return catalog.find((part) =>
     part.inputs.length === arity && (part.label === name || part.name === name || part.name === name + arity)
   );
+}
+
+// The catalog circuit, which a call to the component expands into.
+function blockCircuit(component) {
+  return [...component.points, ...component.kept].find((point) => point.block);
 }
 
 function setComponent(component, updateHash) {
@@ -78,25 +94,25 @@ function renderCatalog() {
 }
 
 function renderOptions() {
-  const { points, fewest } = select.component;
-  const options = [...points, fewest];
-  const buttons = options.map((point, index) => {
-    const isFewest = index === points.length;
+  const { points } = select.component;
+  const buttons = variants().map((point, index) => {
+    const kind = role(index);
     let label = "Frontier circuit";
-    if (isFewest) label = "Fewest calls";
+    if (kind === "fewest") label = "Fewest calls";
+    else if (kind === "kept") label = point.purpose ?? "Construction";
     else if (index === 0) label = "Fewest gates";
     else if (index === points.length - 1) label = "Lowest depth";
     const button = html("button", null, { type: "button" });
-    button.dataset.fewest = isFewest;
+    button.dataset.kind = kind;
     button.setAttribute("aria-pressed", index === select.option);
-    const marker = html("span", isFewest ? "◆" : "●", { className: "marker" });
+    const marker = html("span", { frontier: "●", kept: "■", fewest: "◆" }[kind], { className: "marker" });
     marker.setAttribute("aria-hidden", "true");
     button.append(marker, html("span", label), html("span", point.gates + " gates · depth " + point.depth, { className: "coordinates" }));
     button.addEventListener("click", () => choose(index, "list"));
     return button;
   });
   $("choices").replaceChildren(...buttons);
-  drawPlot(points, fewest);
+  drawPlot();
 }
 
 function choose(index, focus) {
@@ -124,11 +140,12 @@ function renderAlternatives() {
   $("wiring").value = select.wiring;
 }
 
-function drawPlot(points, fewest) {
-  const variants = [...points, fewest];
+function drawPlot() {
+  const { points } = select.component;
+  const plotted = variants();
   const width = 370, height = 228, left = 44, right = 349, top = 20, bottom = 181;
-  const xMax = Math.max(4, ...variants.map((p) => p.gates + 1));
-  const yMax = Math.max(4, ...variants.map((p) => p.depth + 1));
+  const xMax = Math.max(4, ...plotted.map((p) => p.gates + 1));
+  const yMax = Math.max(4, ...plotted.map((p) => p.depth + 1));
   const x = (n) => left + n * (right - left) / xMax;
   const y = (n) => bottom - n * (bottom - top) / yMax;
   const chart = svg("svg", { viewBox: [0, 0, width, height].join(" "), role: "group", "aria-label": "Gate count versus depth" });
@@ -148,18 +165,23 @@ function drawPlot(points, fewest) {
   if (points.length > 1) {
     chart.append(svg("polyline", { points: points.map((point) => x(point.gates) + "," + y(point.depth)).join(" "), class: "frontier-line" }));
   }
-  variants.forEach((point, index) => {
-    const diamond = index === points.length;
+  plotted.forEach((point, index) => {
+    const kind = role(index);
     const px = x(point.gates);
     const py = y(point.depth);
-    const overlap = diamond && points.some((other) => other.gates === point.gates && other.depth === point.depth);
-    const label = (diamond ? "Fewest calls" : "Frontier circuit") + ", " + point.gates + " gates, depth " + point.depth;
+    const overlap = kind === "fewest" && points.some((other) => other.gates === point.gates && other.depth === point.depth);
+    const name = kind === "fewest" ? "Fewest calls"
+      : kind === "kept" ? (point.purpose ?? "Construction") + ", off the frontier"
+      : "Frontier circuit";
+    const label = name + ", " + point.gates + " gates, depth " + point.depth;
     const marker = svg("g", { class: "point", role: "button", tabindex: 0, "aria-label": label, "aria-pressed": index === select.option });
     marker.append(svg("title", {}, label));
-    if (diamond) {
+    if (kind === "fewest") {
       const offset = overlap ? 13 : 0;
       if (overlap) marker.append(svg("line", { x1: px + 6, y1: py - 6, x2: px + offset, y2: py - offset, stroke: "#aaa9d5" }));
       marker.append(svg("polygon", { points: "0,-7 7,0 0,7 -7,0", transform: "translate(" + (px + offset) + " " + (py - offset) + ")" }));
+    } else if (kind === "kept") {
+      marker.append(svg("rect", { x: px - 6, y: py - 6, width: 12, height: 12 }));
     } else {
       marker.append(svg("circle", { cx: px, cy: py, r: 7 }));
     }
@@ -184,8 +206,7 @@ function play(graph, inputs) {
     else if (node.name === "NAND" && pins.length === 2) values = [!(pins[0] && pins[1])];
     else if (node.name === "NOR" && pins.length === 2) values = [!(pins[0] || pins[1])];
     else {
-      const block = calledComponent(node.name, pins.length);
-      const primitive = block.points[0].primitive;
+      const primitive = blockCircuit(calledComponent(node.name, pins.length)).primitive;
       const expanded = play(primitive, pins);
       values = primitive.outputs.map(([, wire]) => expanded[wire]);
     }
@@ -198,16 +219,21 @@ function renderCircuit() {
   const variant = current();
   const graph = variant[select.mode];
   const values = play(graph, select.inputs);
-  const proof = select.option === select.component.points.length
-    ? (variant.callsMinimum ? "Proven fewest calls" : "Fewest calls found")
-    : (variant.certified ? "Proven primitive optimum at this depth" : "Known construction");
+  const kind = role(select.option);
+  let proof = variant.certified ? "Proven primitive optimum at this depth" : "Best known at this depth";
+  let title = {};
+  if (kind === "fewest") {
+    proof = variant.callsMinimum ? "Proven fewest calls" : "Fewest calls found";
+    title = { title: "Reuse uses cheaper blocks across families or smaller arities within a family. Ties favor fewer gates, then lower depth." };
+  } else if (kind === "kept") {
+    proof = "Off the frontier";
+    title = { title: "A frontier circuit has fewer gates at no greater depth." };
+  }
   $("metrics").replaceChildren(
     html("span", variant.gates + " primitive gates"),
     html("span", "Depth " + variant.depth),
     html("span", variant.calls + " calls"),
-    html("strong", proof, select.option === select.component.points.length
-      ? { title: "Reuse uses cheaper blocks across families or smaller arities within a family. Ties favor fewer gates, then lower depth." }
-      : {}),
+    html("strong", proof, title),
   );
   drawCircuit(graph, values);
   drawStimulus(graph, values);

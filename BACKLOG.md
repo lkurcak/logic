@@ -2,14 +2,11 @@
 
 ## Now
 
-1. Owner: [Should the carry lookaheads' frontier plot the two-call circuits that beat the
-   constructions?](backlog/cla-frontier.md)
-
 ## Later
 
 - [Certify what the small search can](backlog/certify-small.md): MAJ3 reads "Known points"
   though CLA1, the same majority, is certified at 5 gates and depth 4. DEMUX2, CMP1, HALF-ADDER
-  and ENCODER4 certify in milliseconds, and DEMUX2 gains a 3-gate point.
+  and ENCODER4 certify in milliseconds, DEMUX2's 3-gate point with them.
 - Light: XOR5 and XNOR5 show 9 calls, though `XOR3(XOR(A, B), C, XOR(D, E))` makes 3 at the
   same 16 gates and depth 9. `Builder::xor` (four NANDs) isn't wired like the XOR2 block (NAND,
   NOR, NOT, NOR), so grouping misses it. Wired like the block, it changes only those two entries.
@@ -21,4 +18,6 @@
 
 ## Done
 
+- Logic Atlas plots the fewest-calls circuit on the frontier wherever nothing beats it, and keeps
+  a beaten construction as a marker of its own: CLA3's and CLA4's, for carry-in through two gates.
 - A review of logic, which left four findings under Later and a decision for the owner under Now.

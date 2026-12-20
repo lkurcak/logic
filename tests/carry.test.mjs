@@ -4,6 +4,7 @@ import test from "node:test";
 
 const catalog = JSON.parse(readFileSync(new URL("../docs/catalog.json", import.meta.url), "utf8"));
 const entries = new Map(catalog.map((component) => [component.label, component]));
+const blockCircuit = (component) => [...component.points, ...component.kept].find((point) => point.block);
 
 function evaluate(graph, inputs) {
   const wires = [...inputs];
@@ -19,10 +20,7 @@ function evaluate(graph, inputs) {
       outputs = [{ value, depth: Math.max(...pins.map((pin) => pin.depth)) + 1 }];
       gateCount++;
     } else {
-      const block = entries.get(node.name);
-      const implementation = node.implementation ? block.implementations[node.implementation]
-        : (block.implementation ?? block.points[0]);
-      const expanded = evaluate(implementation.primitive, pins);
+      const expanded = evaluate(blockCircuit(entries.get(node.name)).primitive, pins);
       outputs = expanded.outputs.map(([, signal]) => signal);
       gateCount += expanded.gateCount;
     }
@@ -32,27 +30,39 @@ function evaluate(graph, inputs) {
 }
 
 test("carry lookahead computes every carry for both values of CIN", () => {
-  const known = [[5, 4], [13, 4], [22, 6], [35, 6]];
+  const constructions = [[5, 4], [13, 4], [22, 6], [35, 6]];
+  // The two-call circuits join the frontier. Where they beat the construction, it stays off it.
+  const plotted = [
+    { points: [[5, 4]], kept: [] },
+    { points: [[10, 7], [13, 4]], kept: [] },
+    { points: [[18, 6]], kept: [[22, 6]] },
+    { points: [[26, 6]], kept: [[35, 6]] },
+  ];
+  const coordinates = (points) => points.map((point) => [point.gates, point.depth]);
   for (let width = 1; width <= 4; width++) {
     const component = entries.get(`CLA${width}`);
     const bitPins = Array.from({ length: width }, (_, bit) => [`A${bit}`, `B${bit}`]).flat();
     assert.deepEqual(component.inputs, ["CIN", ...bitPins]);
-    const baseline = component.implementation ?? component.points[0];
-    assert.deepEqual([baseline.gates, baseline.depth], known[width - 1]);
+    const construction = blockCircuit(component);
+    assert.deepEqual([construction.gates, construction.depth], constructions[width - 1]);
     assert.equal(component.complete, width === 1);
-    if (width >= 3) {
-      const { calls, callsMinimum, gates, depth, blocks } = component.fewest;
-      assert.deepEqual([calls, callsMinimum, gates, depth], [2, true, width === 3 ? 18 : 26, 6]);
-      assert.deepEqual(blocks.nodes.map((node) => node.name), ["CLA2", width === 3 ? "CLA1" : "CLA2"]);
+    assert.deepEqual(coordinates(component.points), plotted[width - 1].points);
+    assert.deepEqual(coordinates(component.kept), plotted[width - 1].kept);
+    for (const point of component.kept) assert.equal(point.purpose, "Carry-in through two gates");
+    if (width >= 2) {
+      const { calls, callsMinimum, blocks } = component.fewest;
+      assert.deepEqual(component.points[0], component.fewest);
+      assert.deepEqual([calls, callsMinimum], [2, true]);
+      assert.deepEqual(blocks.nodes.map((node) => node.name), [["MAJ3", "MAJ3"], ["CLA2", "CLA1"], ["CLA2", "CLA2"]][width - 2]);
     }
 
     const launch = 100;
     const lateCarry = component.inputs.map((pin) => ({ value: false, depth: pin === "CIN" ? launch : 0 }));
-    const { outputs } = evaluate(component.points[0].primitive, lateCarry);
+    const { outputs } = evaluate(construction.primitive, lateCarry);
     assert.deepEqual(outputs.map(([, signal]) => signal.depth), Array(width).fill(launch + 2));
 
     const limit = 1 << width;
-    for (const variant of [...component.points, component.fewest]) {
+    for (const variant of [...component.points, ...component.kept, component.fewest]) {
       for (let a = 0; a < limit; a++) {
         for (let b = 0; b < limit; b++) {
           for (const cin of [0, 1]) {

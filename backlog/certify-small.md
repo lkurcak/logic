@@ -24,7 +24,7 @@ As `SmallExact` recipes, four constructions certify in at most 21 ms each (a rel
 
 | Entry | Now | Certified frontier |
 | --- | --- | --- |
-| DEMUX2 | 4 gates, depth 2 | 3 gates at depth 3, and 4 at depth 2 |
+| DEMUX2 | 3 gates at depth 3 (its fewest calls), and 4 at depth 2 | the same, proven |
 | CMP1 | 4 gates, depth 3 | the same, proven |
 | HALF-ADDER | 4 gates, depth 3 | the same, proven |
 | ENCODER4 | 7 gates, depth 3 | the same, proven |
