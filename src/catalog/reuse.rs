@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use super::{Component, Netlist};
 use crate::search::{Gate, Kind, TruthTable, permutations};
 
@@ -33,7 +35,7 @@ impl<'a> ReuseCatalog<'a> {
         Self { blocks }
     }
 
-    pub(super) fn primitive_cost(&self, target: &Component) -> usize {
+    fn primitive_cost(&self, target: &Component) -> usize {
         self.blocks
             .iter()
             .find(|block| block.component.name == target.name)
@@ -164,163 +166,6 @@ fn match_window<'a>(
         name: block.component.call_name(),
         inputs,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::catalog::components;
-
-    #[test]
-    fn catalog_dependencies_always_descend_to_primitives() {
-        let components = components();
-        let catalog = ReuseCatalog::new(&components);
-        for target in &catalog.blocks {
-            for block in catalog.building_blocks(target.component) {
-                assert_ne!(block.component.name, target.component.name);
-                if !block.is_primitive() {
-                    let block_rank = (block.circuit.gates.len(), block.component.inputs.len());
-                    let target_rank = (target.circuit.gates.len(), target.component.inputs.len());
-                    assert!(
-                        block_rank < target_rank,
-                        "{} cannot depend on {}",
-                        target.component.name,
-                        block.component.name
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn reuse_follows_family_arity_and_cross_family_gate_cost() {
-        let components = components();
-        let catalog = ReuseCatalog::new(&components);
-        let allowed = |name| {
-            let target = components.iter().find(|entry| entry.name == name).unwrap();
-            catalog
-                .building_blocks(target)
-                .map(|block| block.component.name.as_str())
-                .collect::<HashSet<_>>()
-        };
-        let label = |name| {
-            components
-                .iter()
-                .find(|entry| entry.name == name)
-                .unwrap()
-                .call_name()
-        };
-        assert_eq!(label("OR2"), "OR");
-        assert_eq!(label("OR3"), "OR3");
-        assert!(allowed("OR4").contains("OR3"));
-        assert!(!allowed("OR3").contains("OR4"));
-        assert!(allowed("XOR2").contains("NAND3"));
-        assert!(!allowed("XOR2").contains("XNOR2"));
-    }
-
-    #[test]
-    fn fewest_calls_does_not_pad_a_two_input_gate() {
-        let components = components();
-        let catalog = ReuseCatalog::new(&components);
-        let target = components.iter().find(|entry| entry.name == "OR2").unwrap();
-        let original = target.build();
-        let allowed: Vec<_> = catalog
-            .building_blocks(target)
-            .map(|block| block.component.name.as_str())
-            .collect();
-        assert_eq!(allowed, ["NOT", "NAND2", "NOR2"]);
-        let fewest = catalog.fewest_calls(target, &original, catalog.describe(target, &original));
-        assert!(fewest.minimum_calls);
-        assert_eq!((fewest.calls.len(), fewest.gates, fewest.depth), (2, 2, 2));
-    }
-
-    #[test]
-    fn equal_call_counts_prefer_fewer_primitive_gates() {
-        let components = components();
-        let catalog = ReuseCatalog::new(&components);
-        let target = components
-            .iter()
-            .find(|entry| entry.name == "DEMUX2")
-            .unwrap();
-        let original = target.build();
-        let fallback = catalog.describe(target, &original);
-        assert_eq!(fallback.rank(), (3, 4, 2));
-        let fewest = catalog.fewest_calls(target, &original, fallback);
-        assert!(fewest.minimum_calls);
-        assert_eq!(fewest.rank(), (3, 3, 3));
-    }
-
-    #[test]
-    fn descriptions_expand_within_budget_and_match_all_outputs() {
-        let components = components();
-        let catalog = ReuseCatalog::new(&components);
-        for component in &components {
-            let original = component.build();
-            let description = catalog.describe(component, &original);
-            let input_count = component.inputs.len();
-            let expanded = catalog.expand(input_count, &description);
-            let gates = expanded.gates;
-            assert_eq!(gates.len(), description.gates, "{}", component.name);
-            assert!(gates.len() <= original.gates.len(), "{}", component.name);
-            let mut depths = vec![0; input_count];
-            for gate in &gates {
-                let right = gate.right.map_or(0, |pin| depths[pin]);
-                depths.push(depths[gate.left].max(right) + 1);
-            }
-            let depth = expanded
-                .outputs
-                .iter()
-                .map(|&(_, pin)| depths[pin])
-                .max()
-                .unwrap();
-            assert_eq!(depth, description.depth, "{}", component.name);
-            assert!(depth <= original.depth, "{}", component.name);
-            for row in 0..1 << input_count {
-                let expected = crate::catalog::simulate(&original.gates, input_count, row);
-                let actual = crate::catalog::simulate(&gates, input_count, row);
-                assert_eq!(description.outputs.len(), original.outputs.len());
-                for ((name, pin), (expected_name, expected_pin)) in
-                    expanded.outputs.iter().zip(&original.outputs)
-                {
-                    assert_eq!(name, expected_name);
-                    assert_eq!(
-                        actual[*pin], expected[*expected_pin],
-                        "{} {name} row {row}",
-                        component.name
-                    );
-                }
-            }
-            let minimum = match component.name.as_str() {
-                "HALF-ADDER" | "MAJ3" => 3,
-                "OR5" | "XOR2" | "XNOR2" | "XOR3" => 2,
-                _ => continue,
-            };
-            assert!(description.minimum_calls, "{}", component.name);
-            assert_eq!(description.calls.len(), minimum, "{}", component.name);
-        }
-    }
-
-    #[test]
-    fn reuse_groups_half_adder_carry_and_keeps_shared_wires_visible() {
-        let components = components();
-        let catalog = ReuseCatalog::new(&components);
-        let half_adder = components
-            .iter()
-            .find(|entry| entry.name == "HALF-ADDER")
-            .unwrap();
-        let mut circuit = half_adder.build();
-        let blocks = catalog.replacements(half_adder, &circuit);
-        assert_eq!(blocks.len(), 1);
-        let carry = &blocks[0];
-        assert_eq!(
-            (carry.first_gate, carry.last_gate, carry.name),
-            (1, 2, "AND")
-        );
-        assert_eq!(carry.inputs, [0, 1]);
-
-        circuit.outputs.push(("NEGATED_CARRY", 3));
-        assert!(catalog.replacements(half_adder, &circuit).is_empty());
-    }
 }
 
 #[derive(Clone)]
@@ -806,4 +651,160 @@ impl<'a> Search<'a> {
         result
     }
 }
-use std::collections::{HashMap, HashSet};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::components;
+
+    #[test]
+    fn catalog_dependencies_always_descend_to_primitives() {
+        let components = components();
+        let catalog = ReuseCatalog::new(&components);
+        for target in &catalog.blocks {
+            for block in catalog.building_blocks(target.component) {
+                assert_ne!(block.component.name, target.component.name);
+                if !block.is_primitive() {
+                    let block_rank = (block.circuit.gates.len(), block.component.inputs.len());
+                    let target_rank = (target.circuit.gates.len(), target.component.inputs.len());
+                    assert!(
+                        block_rank < target_rank,
+                        "{} cannot depend on {}",
+                        target.component.name,
+                        block.component.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reuse_follows_family_arity_and_cross_family_gate_cost() {
+        let components = components();
+        let catalog = ReuseCatalog::new(&components);
+        let allowed = |name| {
+            let target = components.iter().find(|entry| entry.name == name).unwrap();
+            catalog
+                .building_blocks(target)
+                .map(|block| block.component.name.as_str())
+                .collect::<HashSet<_>>()
+        };
+        let label = |name| {
+            components
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap()
+                .call_name()
+        };
+        assert_eq!(label("OR2"), "OR");
+        assert_eq!(label("OR3"), "OR3");
+        assert!(allowed("OR4").contains("OR3"));
+        assert!(!allowed("OR3").contains("OR4"));
+        assert!(allowed("XOR2").contains("NAND3"));
+        assert!(!allowed("XOR2").contains("XNOR2"));
+    }
+
+    #[test]
+    fn fewest_calls_does_not_pad_a_two_input_gate() {
+        let components = components();
+        let catalog = ReuseCatalog::new(&components);
+        let target = components.iter().find(|entry| entry.name == "OR2").unwrap();
+        let original = target.build();
+        let allowed: Vec<_> = catalog
+            .building_blocks(target)
+            .map(|block| block.component.name.as_str())
+            .collect();
+        assert_eq!(allowed, ["NOT", "NAND2", "NOR2"]);
+        let fewest = catalog.fewest_calls(target, &original, catalog.describe(target, &original));
+        assert!(fewest.minimum_calls);
+        assert_eq!((fewest.calls.len(), fewest.gates, fewest.depth), (2, 2, 2));
+    }
+
+    #[test]
+    fn equal_call_counts_prefer_fewer_primitive_gates() {
+        let components = components();
+        let catalog = ReuseCatalog::new(&components);
+        let target = components
+            .iter()
+            .find(|entry| entry.name == "DEMUX2")
+            .unwrap();
+        let original = target.build();
+        let fallback = catalog.describe(target, &original);
+        assert_eq!(fallback.rank(), (3, 4, 2));
+        let fewest = catalog.fewest_calls(target, &original, fallback);
+        assert!(fewest.minimum_calls);
+        assert_eq!(fewest.rank(), (3, 3, 3));
+    }
+
+    #[test]
+    fn descriptions_expand_within_budget_and_match_all_outputs() {
+        let components = components();
+        let catalog = ReuseCatalog::new(&components);
+        for component in &components {
+            let original = component.build();
+            let description = catalog.describe(component, &original);
+            let input_count = component.inputs.len();
+            let expanded = catalog.expand(input_count, &description);
+            let gates = expanded.gates;
+            assert_eq!(gates.len(), description.gates, "{}", component.name);
+            assert!(gates.len() <= original.gates.len(), "{}", component.name);
+            let mut depths = vec![0; input_count];
+            for gate in &gates {
+                let right = gate.right.map_or(0, |pin| depths[pin]);
+                depths.push(depths[gate.left].max(right) + 1);
+            }
+            let depth = expanded
+                .outputs
+                .iter()
+                .map(|&(_, pin)| depths[pin])
+                .max()
+                .unwrap();
+            assert_eq!(depth, description.depth, "{}", component.name);
+            assert!(depth <= original.depth, "{}", component.name);
+            for row in 0..1 << input_count {
+                let expected = crate::catalog::simulate(&original.gates, input_count, row);
+                let actual = crate::catalog::simulate(&gates, input_count, row);
+                assert_eq!(description.outputs.len(), original.outputs.len());
+                for ((name, pin), (expected_name, expected_pin)) in
+                    expanded.outputs.iter().zip(&original.outputs)
+                {
+                    assert_eq!(name, expected_name);
+                    assert_eq!(
+                        actual[*pin], expected[*expected_pin],
+                        "{} {name} row {row}",
+                        component.name
+                    );
+                }
+            }
+            let minimum = match component.name.as_str() {
+                "HALF-ADDER" | "MAJ3" => 3,
+                "OR5" | "XOR2" | "XNOR2" | "XOR3" => 2,
+                _ => continue,
+            };
+            assert!(description.minimum_calls, "{}", component.name);
+            assert_eq!(description.calls.len(), minimum, "{}", component.name);
+        }
+    }
+
+    #[test]
+    fn reuse_groups_half_adder_carry_and_keeps_shared_wires_visible() {
+        let components = components();
+        let catalog = ReuseCatalog::new(&components);
+        let half_adder = components
+            .iter()
+            .find(|entry| entry.name == "HALF-ADDER")
+            .unwrap();
+        let mut circuit = half_adder.build();
+        let blocks = catalog.replacements(half_adder, &circuit);
+        assert_eq!(blocks.len(), 1);
+        let carry = &blocks[0];
+        assert_eq!(
+            (carry.first_gate, carry.last_gate, carry.name),
+            (1, 2, "AND")
+        );
+        assert_eq!(carry.inputs, [0, 1]);
+
+        circuit.outputs.push(("NEGATED_CARRY", 3));
+        assert!(catalog.replacements(half_adder, &circuit).is_empty());
+    }
+}

@@ -1,0 +1,20 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: lkurcak/forge/.github/workflows/rust-ci.yml@v1
+    with:
+      # Pull requests don't wait for GitHub's few macOS runners.
+      macos: releases
+      untested: README.md

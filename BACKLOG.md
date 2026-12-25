@@ -11,9 +11,6 @@
   before `find_bounded`, which gives up on all three after 15 million candidates.
 - [Find the fewest calls the search misses](backlog/fewest-calls.md): MUX4 shows 11 calls where 3
   do, ENCODER4 7 for 3, XOR5 and XNOR5 9 for 2.
-- Light: tidy `src/catalog/reuse.rs`, whose tests sit mid-file and whose `use` is its last line.
-  Drop the sort in `site::export` too, with the README's sentence on it: any order writes the same
-  catalog.
 - [Certify what the small search can](backlog/certify-small.md): MAJ3 reads "Known points"
   though CLA1, the same majority, is certified at 5 gates and depth 4. DEMUX2, CMP1, HALF-ADDER
   and ENCODER4 certify in milliseconds, DEMUX2's 3-gate point with them.
@@ -28,6 +25,9 @@
 
 ## Done
 
+- Every pull request runs forge's shared Rust CI (fmt, clippy, the tests) and has its title checked.
+  For clippy to pass, `src/catalog/reuse.rs` has its tests last and its `use` first; `site::export`
+  no longer sorts, and writes the same catalog.
 - A review of logic, which left four findings under Later.
 - Logic Atlas plots the fewest-calls circuit on the frontier wherever nothing beats it, and keeps
   a beaten construction as a marker of its own: CLA3's and CLA4's, for carry-in through two gates.

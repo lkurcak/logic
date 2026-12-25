@@ -12,12 +12,9 @@ const WORK_LIMIT: usize = 15_000_000;
 pub fn export() -> String {
     let components = components();
     let reuse = ReuseCatalog::new(&components);
-    let mut ranked: Vec<_> = components.iter().enumerate().collect();
-    ranked.sort_by_key(|(_, component)| (reuse.primitive_cost(component), component.inputs.len()));
-    let mut entries = vec![String::new(); components.len()];
-    for (index, component) in ranked {
+    array(components.iter().map(|component| {
         let plot = plot(&reuse, component);
-        entries[index] = format!(
+        format!(
             "{{\"name\":{},\"label\":{},\"description\":{},\"inputs\":{},\"complete\":{},\"points\":{},\"kept\":{},\"fewest\":{}}}",
             quote(&component.name),
             quote(component.call_name()),
@@ -41,9 +38,8 @@ pub fn export() -> String {
                 &plot.fewest.circuit,
                 &plot.fewest.display
             ),
-        );
-    }
-    array(entries)
+        )
+    }))
 }
 
 /// What Logic Atlas plots for an entry.
