@@ -15,6 +15,6 @@ jobs:
   ci:
     uses: lkurcak/forge/.github/workflows/rust-ci.yml@v1
     with:
-      # Pull requests don't wait for GitHub's few macOS runners.
+      # Only the weekly run and a new version wait for GitHub's few macOS runners.
       macos: releases
       untested: README.md
