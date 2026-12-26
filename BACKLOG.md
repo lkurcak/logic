@@ -4,6 +4,9 @@
 
 ## Later
 
+- [Plot the shallower parities and full adder](backlog/parities.md): 8 gates make XOR3 and XNOR3 at
+  depth 5, not 6, which takes XOR5 and XNOR5 from depth 9 to 8, and 10 make FULL-ADDER at depth 5.
+  XOR3, XNOR3 and FULL-ADDER can all be certified.
 - [Plot the carry chains](backlog/carry-chains.md): the site calls 18 gates CLA3's "Fewest gates",
   though three CLA1 calls make 15. CLA4 has 20 for its 26, and CLA2 its 10 at depth 6, not 7.
 - Certify AND5 and OR5, which read "Known points": listing every function a circuit reaches by
@@ -22,9 +25,13 @@
   the JS tests, and nothing checks that `docs/catalog.json` is what `logic export` writes.
 - [Distinct wirings for the entries the small search certifies](backlog/small-wirings.md): the
   README offers the picker at every certified point, but DECODER2, DECODER2-EN and CLA1 get none.
+- Light: `docs/app.js` falls back to a component's `name` where its `label` is missing, in
+  `componentHref`, `setComponent`, `renderCatalog` and twice in `calledComponent`. `export` writes
+  every label, and every call is found by it: drop the fallbacks.
 
 ## Done
 
+- A review of logic, which left two findings under Later.
 - Every pull request runs forge's shared Rust CI (fmt, clippy, the tests) and has its title checked.
   For clippy to pass, `src/catalog/reuse.rs` has its tests last and its `use` first; `site::export`
   no longer sorts, and writes the same catalog.
