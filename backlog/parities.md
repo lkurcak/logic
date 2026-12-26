@@ -26,9 +26,9 @@ all three:
   for the full adder in 1.5 s (release builds), at any depth. `find_bounded` rules out the same 7.
 - **The full adder's 9 gates at depth 5** are ruled out in about 15 s.
 - **Depth 4.** `small_frontier` (`src/catalog/site.rs`) can't rule it out: it tries every gate count
-  up to 15 for a parity and 30 for the adder, and hadn't finished after 100 s. Listing the functions a circuit
-  reaches by each depth does it at once: at depth 4 that's 254 of the 256 of three inputs, all but
-  the two parities. The backlog's item on AND5 and OR5 wants the same list.
+  up to 15 for a parity and 30 for the adder, and hadn't finished after 100 s. Listing the
+  functions a circuit reaches by each depth does it at once: at depth 4 that's 254 of the 256 of
+  three inputs, all but the two parities. The backlog's item on AND5 and OR5 wants the same list.
 
 ## What was tried
 
