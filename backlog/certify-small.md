@@ -29,8 +29,9 @@ As `SmallExact` recipes, four constructions certify in at most 21 ms each (a rel
 | HALF-ADDER | 4 gates, depth 3 | the same, proven |
 | ENCODER4 | 7 gates, depth 3 | the same, proven |
 
-FULL-ADDER didn't finish: shrinking its 9 gates to 8 over three inputs ran past 15
-minutes, so it stays a construction unless the search gets faster.
+FULL-ADDER didn't finish in 15 minutes. That wasn't for its gates, as 8 are ruled out in 1.5 s:
+the search can't rule out depth 4. [Plot the shallower parities and full adder](parities.md) has
+the way around it.
 
 With the four certified, one test fails: `equal_call_counts_prefer_fewer_primitive_gates`
 (`src/catalog/reuse.rs`) relies on DEMUX2's 4-gate construction, and DEMUX2 now starts at
